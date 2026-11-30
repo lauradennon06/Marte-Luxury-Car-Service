@@ -1,7 +1,14 @@
 import { Router } from "express";
-import { getRidesByPhoneNumber, updateRideStatus } from "#db/queries/rides";
+import { getUnconfirmedRideIdsByPhone } from "#db/queries/rides";
+import { sendCancellationReviewToAdmin } from "#utils/sms";
 import {
-  sendCustomerCancelledNotificationToAdmin,
+  isOptedIn,
+  setOptInStatus,
+  logSMSMessage,
+} from "#db/queries/smsOptStatus";
+import {
+  sendOptOutConfirmationSMS,
+  sendOptInConfirmationSMS,
 } from "#utils/sms";
 import fs from "fs";
 import path from "path";
@@ -23,50 +30,6 @@ router.get("/health", (req, res) => {
   res.json({ status: "ok", message: "Webhook router is working" });
 });
 
-// Format phone number to remove +1 and special characters for database lookup
-function normalizePhoneNumber(phoneNumber) {
-  // Remove all non-digit characters
-  let cleaned = phoneNumber.replace(/\D/g, "");
-
-  // If it starts with 1 (country code), remove it to get 10-digit number
-  if (cleaned.startsWith("1") && cleaned.length === 11) {
-    cleaned = cleaned.substring(1);
-  }
-
-  return cleaned;
-}
-
-// Generate all possible formats of a phone number for matching
-function generatePhoneFormats(phoneNumber) {
-  const normalized = normalizePhoneNumber(phoneNumber);
-  const formats = new Set();
-
-  // Add 10-digit format (no country code)
-  formats.add(normalized);
-
-  // Add E.164 format (+1XXXXXXXXXX)
-  if (!normalized.startsWith("1")) {
-    formats.add(`1${normalized}`);
-  }
-  formats.add(`+1${normalized}`);
-
-  // Add formatted versions
-  if (normalized.length === 10) {
-    formats.add(
-      `(${normalized.slice(0, 3)}) ${normalized.slice(3, 6)}-${normalized.slice(6)}`,
-    );
-    formats.add(`(${normalized.slice(0, 3)}) ${normalized.slice(3)}`);
-    formats.add(
-      `${normalized.slice(0, 3)}-${normalized.slice(3, 6)}-${normalized.slice(6)}`,
-    );
-    formats.add(
-      `${normalized.slice(0, 3)}.${normalized.slice(3, 6)}.${normalized.slice(6)}`,
-    );
-  }
-
-  return Array.from(formats);
-}
-
 // POST /webhooks/twilio/sms - Receive incoming SMS from Twilio
 router.post("/twilio/sms", async (req, res) => {
   try {
@@ -80,65 +43,62 @@ router.post("/twilio/sms", async (req, res) => {
     log(`  Media: ${NumMedia || 0} attachments`);
 
     // Parse customer response
-    const response = Body.trim().toLowerCase();
+    const response = Body.trim().toUpperCase();
 
-    let replyText =
-      "Thank you for your message! Our team will respond shortly.";
+    // Log the inbound message
+    await logSMSMessage(From, "inbound", Body, "customer_reply", null, MessageSid);
 
-    // Accepting a quote requires saving a card through the secure link, not a text reply
-    if (response === "confirm") {
-      replyText =
-        "To accept your quote, please open the secure link in your quote text to save your card on file. Never text your card details.";
-    } else if (response === "cancel") {
-      // Generate multiple phone formats to try
-      const phoneFormats = generatePhoneFormats(From);
-      console.log(`Trying phone formats: ${phoneFormats.join(", ")}`);
-
-      let rides = [];
-      let matchedFormat = null;
-
-      // Try each format until we find rides
-      for (const format of phoneFormats) {
-        const result = await getRidesByPhoneNumber(format);
-        if (result && result.length > 0) {
-          rides = result;
-          matchedFormat = format;
-          break;
-        }
-      }
-
-      console.log(
-        `Matched format: ${matchedFormat}, Found ${rides.length} rides`,
-      );
-
-      const pendingRide =
-        rides && rides.find((r) => r.status === "price_pending");
-
-      if (pendingRide) {
-        // Update ride status to cancelled
-        await updateRideStatus(pendingRide.id, "cancelled");
-
-        // Notify admin that customer cancelled
-        const adminPhoneNumber = process.env.ADMIN_PHONE_NUMBER;
-        if (adminPhoneNumber) {
-          try {
-            await sendCustomerCancelledNotificationToAdmin(
-              adminPhoneNumber,
-              pendingRide,
-            );
-          } catch (smsErr) {
-            console.error("Failed to send admin notification:", smsErr);
-          }
-        }
-
-        console.log(`✅ Customer cancelled ride ${pendingRide.id}`);
-      } else {
-        console.log(`❌ No pending rides found for customer ${From}`);
-      }
+    // Handle OPT OUT
+    if (response === "OPT OUT") {
+      await setOptInStatus(From, false);
+      await sendOptOutConfirmationSMS(From);
+      log(`✅ Customer ${From} opted OUT`);
+      return res.type("application/xml").send("<Response/>");
     }
 
-    // Respond to Twilio with success
-    // Use TwiML format to send a reply
+    // Handle OPT IN
+    if (response === "OPT IN") {
+      await setOptInStatus(From, true);
+      await sendOptInConfirmationSMS(From);
+      log(`✅ Customer ${From} opted IN`);
+      return res.type("application/xml").send("<Response/>");
+    }
+
+    // Handle DECLINE (booking cancellation)
+    if (response === "DECLINE") {
+      const adminPhoneNumber = process.env.ADMIN_PHONE_NUMBER;
+      if (!adminPhoneNumber) {
+        throw new Error("ADMIN_PHONE_NUMBER is required for cancellation notifications");
+      }
+      const matchingIds = await getUnconfirmedRideIdsByPhone(From);
+      await sendCancellationReviewToAdmin(adminPhoneNumber, From, matchingIds);
+      
+      const declineMessage = `Your request has been declined. If you have any questions, please contact us at 914-906-5308 or info@martecarservice.com.`;
+      
+      // Send decline confirmation using TwiML
+      const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Message>${declineMessage}</Message>
+</Response>`;
+
+      log(`✅ Customer ${From} declined booking`);
+      res.type("application/xml");
+      return res.send(twiml);
+    }
+
+    // Handle unrecognized responses
+    let replyText = "Thank you for your message! Our team will respond shortly.";
+
+    // Accepting a quote requires saving a card through the secure link, not a text reply
+    if (response === "CONFIRM") {
+      replyText =
+        "To accept your quote, please open the secure link in your quote text to save your card on file. Never text your card details.";
+    } else if (response === "STOP") {
+      // STOP is handled by Twilio automatically, but we still acknowledge it
+      replyText = "You will no longer receive messages from Marte Luxury Car Service.";
+    }
+
+    // Respond to Twilio with TwiML
     const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Message>${replyText}</Message>

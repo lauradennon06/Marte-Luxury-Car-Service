@@ -17,6 +17,7 @@ import {
 } from "#db/queries/rides";
 import {
   sendRideApprovalSMS,
+  sendDayBeforeSMS,
   sendPaymentReminderSMS,
   sendRideCompletionSMS,
   sendRideRequestNotificationToAdmin,
@@ -26,13 +27,40 @@ import {
 } from "#utils/sms";
 import { createCardLinkToken, buildCardLinkUrl } from "#utils/cardLink";
 import { markCardLinkSent } from "#db/queries/payments";
+import { getSmsPreference, isOptedIn, markOptInMessageSent } from "#db/queries/smsOptStatus";
 
 const router = Router();
 
-// POST /rides - Create a new ride request (authenticated or anonymous)
-router.post(
-  "/",
-  requireBody(
+router.post("/:id/day-before-confirmation", requireUser, async (req, res) => {
+  if (req.user.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const { driverName = "", driverPhone = "" } = req.body ?? {};
+  if (typeof driverName !== "string" || driverName.length > 100 || /[\r\n]/.test(driverName) ||
+      typeof driverPhone !== "string" || driverPhone.length > 30 ||
+      (driverPhone.trim() && (!/^\+?[\d ().-]+$/.test(driverPhone.trim()) ||
+        !/^\d{7,15}$/.test(driverPhone.replace(/\D/g, ""))))) {
+    return res.status(400).json({ error: "Enter a valid driver name and phone number, or leave them blank." });
+  }
+  const ride = await getRideById(req.params.id);
+  if (!ride) return res.status(404).json({ error: "Ride not found." });
+  if (ride.sms_disabled) return res.status(409).json({ error: "Text updates are disabled for this booking." });
+  if (ride.status !== "approved") {
+    return res.status(409).json({ error: "Only approved rides can receive a day-before confirmation." });
+  }
+  if (!(await isOptedIn(ride.phone_number))) {
+    return res.status(409).json({ error: "Not sent: this number has no current SMS opt-in." });
+  }
+  try {
+    await sendDayBeforeSMS(ride, driverName.trim(), driverPhone.trim());
+  } catch (err) {
+    console.error("Day-before SMS failed:", err.message);
+    return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });
+  }
+  res.json({ success: true });
+});
+
+const requiredRideFields = requireBody(
     "first_name",
     "last_name",
     "phone_number",
@@ -41,8 +69,19 @@ router.post(
     "pickup_date",
     "pickup_time",
     "num_passengers",
-  ),
-  async (req, res, next) => {
+  );
+
+async function textSavedQuote(ride) {
+  if ((await getSmsPreference(ride.phone_number)) === false) {
+    throw new Error("Customer opted out of SMS");
+  }
+  const cardLink = buildCardLinkUrl(createCardLinkToken(ride, ride.total_cost));
+  await sendPriceQuoteWithCardLink(ride.phone_number, ride, cardLink);
+  await markCardLinkSent(ride.id);
+}
+
+function createRideHandler(adminScheduled) {
+  return async (req, res, next) => {
     try {
       const {
         first_name,
@@ -55,12 +94,33 @@ router.post(
         pickup_time,
         num_passengers,
         special_requests,
+        flight_information,
       } = req.body;
 
+      if (flight_information != null &&
+          (typeof flight_information !== "string" || flight_information.length > 200)) {
+        return res.status(400).json({ success: false, error: "Flight information must be text of 200 characters or fewer." });
+      }
       // Get user_id if authenticated, otherwise null
       const userId = req.user ? req.user.id : null;
 
-      const ride = await createRide(userId, {
+      let quote = null;
+      const noTexts = adminScheduled && req.body.sms_disabled === true;
+      if (adminScheduled) {
+        if (req.user.role !== "admin") return res.status(403).json({ error: "Admin access required." });
+        if ("sms_disabled" in req.body && typeof req.body.sms_disabled !== "boolean") {
+          return res.status(400).json({ error: "Invalid booking SMS setting." });
+        }
+        quote = req.body.total_cost === "" ? null : req.body.total_cost ?? null;
+        if (!(noTexts && quote === null) && (!["number", "string"].includes(typeof quote) ||
+            !/^\d{1,8}(\.\d{1,2})?$/.test(String(quote)) || Number(quote) <= 0)) {
+          return res.status(400).json({ error: "Enter a positive quote amount with up to two decimal places." });
+        }
+        if (!noTexts && (req.body.sms_consent !== true || (await getSmsPreference(phone_number)) === false)) {
+          return res.status(409).json({ error: "Cannot send the quote without customer SMS consent or while the number is opted out." });
+        }
+      }
+      const ride = await createRide(adminScheduled ? null : userId, {
         first_name,
         last_name,
         phone_number,
@@ -71,7 +131,24 @@ router.post(
         pickup_time,
         num_passengers,
         special_requests,
-      });
+        flight_information: flight_information?.trim() || null,
+        sms_disabled: noTexts,
+      }, quote);
+
+      if (noTexts) return res.status(201).json({ data: ride, quoteSent: false });
+
+      if (adminScheduled) {
+        try {
+          // The quote replaces the welcome text for this admin-assisted booking.
+          await markOptInMessageSent(phone_number);
+          await textSavedQuote(ride);
+        } catch (err) {
+          console.error(`Quote submission could not be confirmed for ride ${ride.id}:`, err.message);
+          return res.status(201).json({ data: ride, quoteSent: false,
+            warning: `Ride #${ride.id} was saved, but quote submission could not be confirmed. Check Twilio before retrying from this ride.` });
+        }
+        return res.status(201).json({ data: ride, quoteSent: true });
+      }
 
       // Send SMS notifications
       try {
@@ -90,10 +167,18 @@ router.post(
 
       res.status(201).json({ success: true, data: ride });
     } catch (err) {
+      if (err.code === "23505" && err.constraint === "rides_one_unconfirmed_per_phone") {
+        return res.status(409).json({
+          success: false,
+          error: "You already have a ride request awaiting confirmation. Please wait until our team confirms or cancels it before requesting another ride.",
+        });
+      }
       next(err);
     }
-  },
-);
+  };
+}
+router.post("/", requiredRideFields, createRideHandler(false));
+router.post("/schedule", requireUser, requiredRideFields, createRideHandler(true));
 
 // GET /rides - Get rides (users see their own, admins see all)
 router.get("/", requireUser, async (req, res, next) => {
@@ -191,6 +276,7 @@ router.patch(
 
       // Update the ride status
       const updatedRide = await updateRideStatus(rideId, status);
+      if (updatedRide.sms_disabled) return res.json({ success: true, data: updatedRide });
 
       // Send SMS based on status change
       if (status === "approved") {
@@ -208,7 +294,7 @@ router.patch(
         }
       } else if (status === "cancelled") {
         try {
-          await sendRideCancellationToCustomer(rideDetails.phone_number);
+          await sendRideCancellationToCustomer(updatedRide);
         } catch (smsErr) {
           console.error("SMS failed but ride was updated:", smsErr);
         }
@@ -249,7 +335,7 @@ router.patch(
       const updatedRide = await updatePaidStatus(rideId, paid_status);
 
       // Send payment reminder if marked as unpaid
-      if (paid_status === "unpaid") {
+      if (paid_status === "unpaid" && !updatedRide.sms_disabled) {
         try {
           await sendPaymentReminderSMS(rideDetails.phone_number, rideDetails);
         } catch (smsErr) {
@@ -271,6 +357,10 @@ router.patch("/:id", requireUser, async (req, res, next) => {
 
     // Admin users can update any ride with ride request fields
     if (req.user.role === "admin") {
+      if (req.body.flight_information != null &&
+          (typeof req.body.flight_information !== "string" || req.body.flight_information.length > 200)) {
+        return res.status(400).json({ error: "Flight information must be text of 200 characters or fewer." });
+      }
       const {
         first_name,
         last_name,
@@ -285,6 +375,7 @@ router.patch("/:id", requireUser, async (req, res, next) => {
       } = req.body;
 
       updatedRide = await updateRideAdmin(req.params.id, {
+        flight_information: req.body.flight_information,
         first_name,
         last_name,
         phone_number,
@@ -348,6 +439,9 @@ router.patch(
       }
 
       // Only a pending quote can be (re)sent, and never once a card is saved
+      if (rideDetails.sms_disabled) {
+        return res.status(409).json({ error: "Text updates are disabled for this booking." });
+      }
       if (
         !["pending", "price_pending"].includes(rideDetails.status) ||
         rideDetails.square_card_id
@@ -362,18 +456,12 @@ router.patch(
       await updateRideTotalCost(rideId, total_cost);
       const rideWithStatus = await updateRideStatus(rideId, "price_pending");
 
-      // Secure "Save your card" link (page in our app, uses Square's card form)
-      const cardLink = buildCardLinkUrl(
-        createCardLinkToken(rideWithStatus, rideWithStatus.total_cost),
-      );
-
       try {
-        await sendPriceQuoteWithCardLink(rideDetails.phone_number, rideWithStatus, cardLink);
-        await markCardLinkSent(rideId);
+        await textSavedQuote(rideWithStatus);
         console.log(`✅ Price quote with card link sent for ride ${rideId}: $${total_cost}`);
       } catch (smsErr) {
         console.error("SMS failed but price status was set:", smsErr);
-        // Don't fail the request if SMS fails
+        return res.status(502).json({ error: "Quote saved, but submission could not be confirmed. Check SMS consent and Twilio before retrying." });
       }
 
       res.json({ success: true, data: rideWithStatus });

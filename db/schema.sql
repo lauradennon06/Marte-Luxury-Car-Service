@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS sms_messages;
 DROP TABLE IF EXISTS rides;
 DROP TABLE IF EXISTS users;
 
@@ -40,3 +41,8 @@ CREATE TABLE rides (
   created_at timestamp DEFAULT CURRENT_TIMESTAMP,
   updated_at timestamp DEFAULT CURRENT_TIMESTAMP
 );
+
+\ir migrations/002_one_unconfirmed_ride.sql
+\ir migrations/003_add_sms_opt_status.sql
+\ir migrations/004_flight_information.sql
+\ir migrations/005_ride_sms_disabled.sql

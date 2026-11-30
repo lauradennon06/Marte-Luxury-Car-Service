@@ -19,6 +19,10 @@ Source of truth for how a customer saves a card after receiving a price quote.
    - Texts the admin. The card is **not charged**.
 5. Admin clicks **Confirm Booking** (status `approved`), which texts the customer the confirmation.
 
+Admins can also select **Confirm Booking** before sending a quote or while waiting for the customer to save a card. Manual confirmation does not save or charge a card or mark the ride paid.
+
+**Admin-assisted scheduling:** In **Schedule Ride**, enter the quote amount, optional flight information, and confirm the customer's SMS consent. **Schedule Ride and Send Quote** saves the ride as `price_pending`. The quote and secure Square card link are the first customer text for this booking; no separate welcome or request acknowledgment is sent. Saving the card accepts the quote without a charge and continues the usual admin confirmation flow. If SMS submission is uncertain, check Twilio and retry the quote from the saved ride, not by scheduling a duplicate. Editing a ride does not send a new quote.
+
 Customers decline by replying `CANCEL`. Replying `CONFIRM` does not accept a quote; the reply tells them to use the secure link. Card details are never sent by text and never reach our servers (Square's form tokenizes them).
 
 ## Endpoints
@@ -54,3 +58,6 @@ Use test card `4111 1111 1111 1111`, any future expiry, any CVV/ZIP. Server-side
 ## Not implemented
 
 Charging the saved card, and any no-show/cancellation fee policy. The consent text only covers saving the card and charging the agreed fare under the Terms of Service.
+### Scheduling without texts
+
+Choose **Do not send any texts for this booking** to save a pending ride without sending a quote or card link. A fare may be recorded without sending it. Confirm and manage the ride manually; status changes and payment reminders will not text the customer. Manual quote and day-before text actions are unavailable. This does not change other rides or the phone number's SMS consent. Apply `db/migrations/005_ride_sms_disabled.sql` before deploying to an existing database; existing rides keep their current messaging behavior.

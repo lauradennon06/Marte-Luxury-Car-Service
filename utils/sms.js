@@ -1,3 +1,10 @@
+import {
+  isNewCustomer,
+  markOptInMessageSent,
+  setOptInStatus,
+  logSMSMessage,
+} from "#db/queries/smsOptStatus";
+
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
 const apiKeySid = process.env.TWILIO_API_KEY_SID;
 const apiKeySecret = process.env.TWILIO_API_KEY_SECRET;
@@ -109,19 +116,63 @@ async function sendSMS(toNumber, message) {
   }
 }
 
+function confirmedRideLines(ride) {
+  const date = typeof ride.pickup_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(ride.pickup_date)
+    ? new Date(`${ride.pickup_date}T00:00:00`)
+    : new Date(ride.pickup_date);
+  const pickupDate = date.toLocaleDateString("en-US", {
+    weekday: "short", month: "short", day: "numeric", year: "numeric",
+  });
+  return [
+    `Ride #${ride.id}`,
+    `Rider: ${ride.first_name} ${ride.last_name}`,
+    `Pickup: ${pickupDate} at ${formatTimeToAmPm(ride.pickup_time)}`,
+    `From: ${ride.pickup_location}`,
+    `To: ${ride.dropoff_location}`,
+    `Passengers: ${ride.num_passengers}`,
+    ...(ride.flight_information ? [`Flight: ${ride.flight_information}`] : []),
+    ...(ride.total_cost != null ? [`Quoted fare: $${Number(ride.total_cost).toFixed(2)}`] : []),
+    ...(ride.special_requests?.trim() ? [`Special requests: ${ride.special_requests.trim()}`] : []),
+  ];
+}
+
 export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   try {
-    const pickupDate = new Date(rideDetails.pickup_date).toLocaleDateString(
-      "en-US",
-      { weekday: "short", month: "short", day: "numeric", year: "numeric" },
-    );
-    const pickupTime = formatTimeToAmPm(rideDetails.pickup_time);
-    const message = `✓ CONFIRMED! Your Marte Luxury Car Service ride is confirmed for ${pickupDate} at ${pickupTime}. Driver details will be sent the day prior. You're all set! For any changes, please call +1 (914) 906-5308 or email us.`;
+    const message = [
+      "Your ride is confirmed",
+      "",
+      ...confirmedRideLines(rideDetails),
+      "",
+      "We'll send your driver details and final confirmation the day before your ride.",
+      "",
+      "Need to make a change?",
+      "Call +1 (914) 906-5308",
+      "Email info@marteluxurycarservice.com",
+    ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {
     console.error("❌ Error sending approval SMS:", error.message);
     throw error;
   }
+}
+
+export async function sendDayBeforeSMS(ride, driverName, driverPhone) {
+  if (!accountSid || !apiKeySid || !apiKeySecret || !twilioPhoneNumber) {
+    throw new Error("Twilio is not configured for day-before confirmations");
+  }
+  const driver = [
+    ...(driverName ? [`Driver: ${driverName}`] : []),
+    ...(driverPhone ? [`Driver phone: ${driverPhone}`] : []),
+  ];
+  const message = [
+    "Marte Luxury Car Service: Final ride confirmation",
+    "",
+    ...confirmedRideLines(ride),
+    ...(driver.length ? ["", ...driver] : []),
+    "",
+    "For changes, call +1 (914) 906-5308.",
+  ].join("\n");
+  return sendSMS(ride.phone_number, message);
 }
 
 export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
@@ -168,8 +219,53 @@ export async function sendRideConfirmationToCustomer(
   rideDetails,
 ) {
   try {
-    const message = `Thank you for requesting your ride with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.`;
-    return await sendSMS(customerPhone, message);
+    const isNew = await isNewCustomer(customerPhone);
+
+    if (isNew) {
+      // NEW CUSTOMER FLOW: Send opt-in message first
+      const optInMessage = `You've opted in to receive ride updates and booking confirmations from Marte Luxury Car Service. To opt out at any time, reply OPT OUT.`;
+      await sendSMS(customerPhone, optInMessage);
+      await logSMSMessage(
+        customerPhone,
+        "outbound",
+        optInMessage,
+        "opt_in_notification",
+        rideDetails.id,
+      );
+      await markOptInMessageSent(customerPhone);
+
+      // Then send the regular confirmation message
+      const confirmationMessage = `Thank you for requesting your ride with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.
+
+For assistance, call 914-906-5308 or email info@martecarservice.com.
+
+To cancel this request, reply DECLINE.`;
+      await sendSMS(customerPhone, confirmationMessage);
+      await logSMSMessage(
+        customerPhone,
+        "outbound",
+        confirmationMessage,
+        "ride_confirmation",
+        rideDetails.id,
+      );
+    } else {
+      // RETURNING CUSTOMER FLOW: Just send the confirmation message
+      const confirmationMessage = `Thank you for requesting your ride with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.
+
+For assistance, call 914-906-5308 or email info@martecarservice.com.
+
+To cancel this request, reply DECLINE.`;
+      await sendSMS(customerPhone, confirmationMessage);
+      await logSMSMessage(
+        customerPhone,
+        "outbound",
+        confirmationMessage,
+        "ride_confirmation",
+        rideDetails.id,
+      );
+    }
+
+    return true;
   } catch (error) {
     console.error("❌ Error sending confirmation SMS:", error.message);
     throw error;
@@ -199,29 +295,27 @@ export async function sendCustomerConfirmedNotificationToAdmin(
   }
 }
 
-// Notify admin that customer cancelled the ride
-export async function sendCustomerCancelledNotificationToAdmin(
-  adminPhone,
-  rideDetails,
-) {
-  try {
-    const fullName = `${rideDetails.first_name} ${rideDetails.last_name}`;
-    const message = `❌ CUSTOMER CANCELLED: ${fullName} | ${rideDetails.phone_number} | Has declined the price quote or cancelled the ride request.`;
-    return await sendSMS(adminPhone, message);
-  } catch (error) {
-    console.error(
-      "❌ Error sending customer cancelled notification SMS:",
-      error.message,
-    );
-    throw error;
-  }
+export function sendCancellationReviewToAdmin(adminPhone, customerPhone, rideIds) {
+  const matches = rideIds.length ? `Unconfirmed ride IDs: ${rideIds.join(", ")}.` : "No unconfirmed request matched this number.";
+  return sendSMS(adminPhone, `Customer ${customerPhone} replied DECLINE to withdraw their ride request. ${matches} Please review and cancel the correct request in the admin dashboard. No ride was cancelled automatically.`);
 }
 
 // Send ride cancellation notice to customer
-export async function sendRideCancellationToCustomer(customerPhone) {
+export async function sendRideCancellationToCustomer(ride) {
   try {
-    const message = `Your Marte Luxury Car Service ride request has been cancelled. If you need any assistance, please call +1 (914) 906-5308 or email info@martecarservice.com.`;
-    return await sendSMS(customerPhone, message);
+    const pickupDate = ride.pickup_date instanceof Date
+      ? ride.pickup_date
+      : new Date(`${ride.pickup_date}T00:00:00`);
+    const date = pickupDate.toLocaleDateString("en-US", {
+      month: "short", day: "numeric", year: "numeric",
+    });
+    const message = `Your Marte Luxury Car Service ride #${ride.id} has been cancelled.
+Pickup: ${date} at ${formatTimeToAmPm(ride.pickup_time)}
+From: ${ride.pickup_location}
+To: ${ride.dropoff_location}
+
+For assistance, call +1 (914) 906-5308 or email info@martecarservice.com.`;
+    return await sendSMS(ride.phone_number, message);
   } catch (error) {
     console.error("❌ Error sending cancellation SMS:", error.message);
     throw error;
@@ -229,9 +323,22 @@ export async function sendRideCancellationToCustomer(customerPhone) {
 }
 
 // Send price quote with a link to the secure "Save your card" page
-export async function sendPriceQuoteWithCardLink(customerPhone, rideDetails, cardLink) {
+export async function sendPriceQuoteWithCardLink(
+  customerPhone,
+  rideDetails,
+  cardLink,
+) {
   try {
-    const { total_cost, pickup_location, dropoff_location, pickup_date, pickup_time } = rideDetails;
+    if (!accountSid || !apiKeySid || !apiKeySecret || !twilioPhoneNumber) {
+      throw new Error("Twilio is not configured to send price quotes");
+    }
+    const {
+      total_cost,
+      pickup_location,
+      dropoff_location,
+      pickup_date,
+      pickup_time,
+    } = rideDetails;
     const formattedDate = new Date(pickup_date).toLocaleDateString("en-US", {
       weekday: "short",
       month: "short",
@@ -240,40 +347,94 @@ export async function sendPriceQuoteWithCardLink(customerPhone, rideDetails, car
     });
     const formattedTime = formatTimeToAmPm(pickup_time);
 
-    const message = `Marte Luxury Car Service quote: $${total_cost}\nFrom: ${pickup_location}\nTo: ${dropoff_location}\n${formattedDate} at ${formattedTime}\n\nTO ACCEPT: open this secure link to save your card on file (your card is not charged now): ${cardLink}\nTO DECLINE: reply CANCEL.\nPlease never text your card details.`;
+    const message = `The total cost for your trip is: $${total_cost}\n This excludes any processing fees, and gratuity is NOT included. To include a tip, let us know at the time of payment.
+    \n From: ${pickup_location}\nTo: ${dropoff_location}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
-    console.error("❌ Error sending price quote with card link SMS:", error.message);
+    console.error(
+      "❌ Error sending price quote with card link SMS:",
+      error.message,
+    );
     throw error;
   }
 }
 
 // Notify admin that customer has saved their card on file
-export async function sendCardOnFileConfirmationToAdmin(adminPhone, customerDetails) {
+export async function sendCardOnFileConfirmationToAdmin(
+  adminPhone,
+  customerDetails,
+) {
   try {
     const { first_name, last_name, phone_number } = customerDetails;
     const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | Customer accepted the quote and saved a card. Please log in to confirm the booking: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
-    console.error("❌ Error sending card confirmation to admin SMS:", error.message);
+    console.error(
+      "❌ Error sending card confirmation to admin SMS:",
+      error.message,
+    );
     throw error;
   }
 }
 
 // Send ride confirmation to customer
-export async function sendRideConfirmationSMS(customerPhone, rideDetails, confirmationCode) {
+export async function sendRideConfirmationSMS(
+  customerPhone,
+  rideDetails,
+  confirmationCode,
+) {
   try {
-    const { pickup_location, dropoff_location, pickup_date, pickup_time } = rideDetails;
-    const formattedDate = new Date(pickup_date).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-    });
-    const formattedTime = formatTimeToAmPm(pickup_time);
-    
-    const message = `✅ Your Marte Luxury Car Service ride is confirmed! Confirmation #${confirmationCode} | Pickup: ${pickup_date} at ${formattedTime} | From: ${pickup_location} | To: ${dropoff_location} | We'll call you 30 min before arrival.`;
+    const message = [
+      "Your ride is confirmed",
+      "",
+      `Confirmation #${confirmationCode}`,
+      ...confirmedRideLines(rideDetails),
+      "",
+      "We'll call you 30 min before arrival.",
+    ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {
     console.error("❌ Error sending ride confirmation SMS:", error.message);
+    throw error;
+  }
+}
+
+// Send opt-out confirmation to customer
+export async function sendOptOutConfirmationSMS(customerPhone) {
+  try {
+    const message = `You've opted out of Marte Luxury Car Service messages. You will no longer receive updates about any rides you may have booked.
+
+To opt back in at any time and resume receiving messages, reply OPT IN.`;
+    await sendSMS(customerPhone, message);
+    await logSMSMessage(
+      customerPhone,
+      "outbound",
+      message,
+      "opt_out_confirmation",
+    );
+    return true;
+  } catch (error) {
+    console.error("❌ Error sending opt-out confirmation SMS:", error.message);
+    throw error;
+  }
+}
+
+// Send opt-in confirmation to customer
+export async function sendOptInConfirmationSMS(customerPhone) {
+  try {
+    const message = `Welcome back! You've opted in to receive Marte Luxury Car Service messages. You'll now receive updates about your rides and bookings.
+
+To opt out at any time, reply OPT OUT.`;
+    await sendSMS(customerPhone, message);
+    await logSMSMessage(
+      customerPhone,
+      "outbound",
+      message,
+      "opt_in_confirmation",
+    );
+    return true;
+  } catch (error) {
+    console.error("❌ Error sending opt-in confirmation SMS:", error.message);
     throw error;
   }
 }

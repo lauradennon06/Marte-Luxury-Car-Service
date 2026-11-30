@@ -1,7 +1,7 @@
 import client from "#db/client";
 
 // Create a new ride request
-export async function createRide(userId, rideData) {
+export async function createRide(userId, rideData, quote = null) {
   const {
     first_name,
     last_name,
@@ -13,11 +13,13 @@ export async function createRide(userId, rideData) {
     pickup_time,
     num_passengers,
     special_requests,
+    flight_information,
+    sms_disabled = false,
   } = rideData;
 
   const result = await client.query(
-    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      RETURNING *`,
     [
       userId,
@@ -31,6 +33,10 @@ export async function createRide(userId, rideData) {
       pickup_time,
       num_passengers,
       special_requests,
+      flight_information,
+      quote,
+      quote === null || sms_disabled ? "pending" : "price_pending",
+      sms_disabled,
     ],
   );
 
@@ -72,6 +78,21 @@ export async function getRidesByPhoneNumber(phoneNumber) {
   );
 
   return result.rows;
+}
+
+export async function getUnconfirmedRideIdsByPhone(phoneNumber) {
+  const digits = phoneNumber.replace(/\D/g, "");
+  const national = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  const numbers = national.length === 10 ? [national, `1${national}`] : [digits];
+  const { rows } = await client.query(
+    `SELECT id FROM rides
+     WHERE regexp_replace(phone_number, '[^0-9]', '', 'g') = ANY($1::text[])
+       AND status IN ('pending', 'price_pending')
+       AND NOT sms_disabled
+     ORDER BY id`,
+    [numbers],
+  );
+  return rows.map(row => row.id);
 }
 
 // Get all rides (admin view)
@@ -263,6 +284,7 @@ export async function updateRideAdmin(rideId, updates) {
          pickup_time = COALESCE($8, pickup_time),
          num_passengers = COALESCE($9, num_passengers),
          special_requests = COALESCE($10, special_requests),
+         flight_information = NULLIF(COALESCE($12, flight_information), ''),
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $11
      RETURNING *`,
@@ -278,6 +300,7 @@ export async function updateRideAdmin(rideId, updates) {
       num_passengers,
       special_requests,
       rideId,
+      updates.flight_information?.trim(),
     ],
   );
 
