@@ -15,11 +15,14 @@ export async function createRide(userId, rideData, quote = null) {
     special_requests,
     flight_information,
     sms_disabled = false,
+    luggage_count,
+    invoice_delivery,
+    invoice_email,
   } = rideData;
 
   const result = await client.query(
-    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled, luggage_count, invoice_delivery, invoice_email)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
      RETURNING *`,
     [
       userId,
@@ -37,6 +40,9 @@ export async function createRide(userId, rideData, quote = null) {
       quote,
       quote === null || sms_disabled ? "pending" : "price_pending",
       sms_disabled,
+      luggage_count,
+      invoice_delivery,
+      invoice_email,
     ],
   );
 

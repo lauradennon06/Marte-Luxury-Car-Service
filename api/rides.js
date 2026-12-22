@@ -95,7 +95,23 @@ function createRideHandler(adminScheduled) {
         num_passengers,
         special_requests,
         flight_information,
+        luggage_count,
+        invoice_delivery,
+        invoice_email,
       } = req.body;
+
+      if (luggage_count !== undefined &&
+          (!Number.isInteger(luggage_count) || luggage_count < 0 || luggage_count > 2147483647)) {
+        return res.status(400).json({ error: "Enter a whole number of bags, starting at zero." });
+      }
+      if (invoice_delivery !== undefined && !["text", "email"].includes(invoice_delivery)) {
+        return res.status(400).json({ error: "Choose text or email for invoice delivery." });
+      }
+      if (invoice_delivery === "email" &&
+          (typeof invoice_email !== "string" || invoice_email.trim().length > 254 ||
+           !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invoice_email.trim()))) {
+        return res.status(400).json({ error: "Enter a valid invoice email address." });
+      }
 
       if (flight_information != null &&
           (typeof flight_information !== "string" || flight_information.length > 200)) {
@@ -132,6 +148,9 @@ function createRideHandler(adminScheduled) {
         num_passengers,
         special_requests,
         flight_information: flight_information?.trim() || null,
+        luggage_count,
+        invoice_delivery,
+        invoice_email: invoice_delivery === "email" ? invoice_email.trim() : null,
         sms_disabled: noTexts,
       }, quote);
 
@@ -209,7 +228,8 @@ router.get("/", requireUser, async (req, res, next) => {
 router.get("/phone/:phone", async (req, res, next) => {
   try {
     const rides = await getRidesByPhoneNumber(req.params.phone);
-    res.json({ success: true, data: rides });
+    const data = rides.map(({ invoice_email, invoice_delivery, ...ride }) => ride);
+    res.json({ success: true, data });
   } catch (err) {
     next(err);
   }

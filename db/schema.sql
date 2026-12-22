@@ -46,3 +46,4 @@ CREATE TABLE rides (
 \ir migrations/003_add_sms_opt_status.sql
 \ir migrations/004_flight_information.sql
 \ir migrations/005_ride_sms_disabled.sql
+\ir migrations/006_ride_details.sql

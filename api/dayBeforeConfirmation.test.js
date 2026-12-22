@@ -3,12 +3,18 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("#db/queries/rides", () => ({
   getRideById: vi.fn(), createRide: vi.fn(), updateRideStatus: vi.fn(), updatePaidStatus: vi.fn(),
+  getRidesByPhoneNumber: vi.fn(),
 }));
 vi.mock("#db/queries/smsOptStatus", () => ({
   isOptedIn: vi.fn(), getSmsPreference: vi.fn(), markOptInMessageSent: vi.fn(),
 }));
 vi.mock("#db/queries/payments", () => ({ markCardLinkSent: vi.fn() }));
-import { createRide, getRideById, updateRideStatus, updatePaidStatus } from "#db/queries/rides";
+vi.mock("#utils/sms", async (importOriginal) => ({
+  ...await importOriginal(),
+  sendRideRequestNotificationToAdmin: vi.fn(),
+  sendRideConfirmationToCustomer: vi.fn(),
+}));
+import { createRide, getRideById, getRidesByPhoneNumber, updateRideStatus, updatePaidStatus } from "#db/queries/rides";
 import { getSmsPreference, isOptedIn, markOptInMessageSent } from "#db/queries/smsOptStatus";
 import { verifyCardLinkToken } from "#utils/cardLink";
 
@@ -53,6 +59,34 @@ function submit(body, role = "admin", path = "/42/day-before-confirmation", meth
     body: JSON.stringify(body),
   });
 }
+
+it("records luggage and only keeps an invoice email for email delivery", async () => {
+  createRide.mockResolvedValue(ride);
+  for (const method of ["email", "text"]) {
+    const body = { ...ride, luggage_count: 0, invoice_delivery: method, invoice_email: " rider@example.org " };
+    expect((await submit(body, "user", "/")).status).toBe(201);
+    expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+      luggage_count: 0, invoice_delivery: method,
+      invoice_email: method === "email" ? "rider@example.org" : null,
+    }), null);
+  }
+});
+
+it("rejects invalid luggage and invoice choices before creating a ride", async () => {
+  for (const fields of [
+    { luggage_count: -1 }, { luggage_count: 1.5 }, { invoice_delivery: "mail" },
+    { invoice_delivery: "email" }, { invoice_delivery: "email", invoice_email: "invalid" },
+  ]) {
+    expect((await submit({ ...ride, ...fields }, "user", "/")).status).toBe(400);
+  }
+  expect(createRide).not.toHaveBeenCalled();
+});
+
+it("keeps invoice details out of public phone lookups", async () => {
+  getRidesByPhoneNumber.mockResolvedValue([{ ...ride, invoice_delivery: "email", invoice_email: "rider@example.org" }]);
+  const response = await submit(undefined, "user", `/phone/${ride.phone_number}`, "GET");
+  expect((await response.json()).data).toEqual([ride]);
+});
 
 it("keeps a no-text booking silent through scheduling and subsequent ride updates", async () => {
   const silent = { ...ride, sms_disabled: true, status: "pending" };
