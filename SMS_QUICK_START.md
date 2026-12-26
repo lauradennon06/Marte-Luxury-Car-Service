@@ -28,13 +28,17 @@ TWILIO_ACCOUNT_SID=AC...
 TWILIO_API_KEY_SID=SK...
 TWILIO_API_KEY_SECRET=...
 TWILIO_PHONE_NUMBER=+1...
+TWILIO_AUTH_TOKEN=...
+TWILIO_WEBHOOK_BASE_URL=https://your-backend-host
 ADMIN_PHONE_NUMBER=+1914...
 ```
+
+For incoming signature verification, use the account's Twilio Auth Token, not the API key secret. Keep it in the backend environment only. The base URL is the public HTTPS origin of the backend, without the webhook path. If either setting is missing, incoming callbacks are rejected; outgoing texts still use the API key settings above.
 
 ### Step 3: Confirm Twilio Webhook Configuration ✅
 The Messaging Service uses **Defer to sender's webhook**. On the Marte phone number, open **Messaging configuration → Handling for incoming messages**. Set the **primary webhook URL**, select **POST**, and save. This is not the outbound delivery status callback.
 
-- **Local testing:** Keep the backend and `ngrok http 3000` running in separate terminals. Use ngrok's HTTPS forwarding address followed by `/webhooks/twilio/sms`. If the forwarding address changes, update Twilio.
+- **Local testing:** Keep the backend and `ngrok http 3000` running in separate terminals. Set `TWILIO_WEBHOOK_BASE_URL` to ngrok's HTTPS forwarding address and use that same address followed by `/webhooks/twilio/sms` in Twilio. If it changes, update both settings.
 - [ ] **Before going live:** Replace the ngrok URL with `https://<deployed-backend-host>/webhooks/twilio/sms`, using the actual backend hostname, not the frontend URL. Production replies must reach the deployed backend without ngrok or a developer's Mac.
 - [ ] **Verify after switching:** With ngrok stopped, reply `DECLINE` from the phone on a pending test request. Confirm the admin receives the withdrawal notice; cancellation still requires admin review.
 
@@ -47,9 +51,9 @@ npm run dev
 
 ## How It Works
 
-When an admin approves a ride, the customer confirmation lists the ride number, rider, pickup date and time, pickup and drop-off locations, passenger count, and any quoted fare and special requests. This itinerary is not the initial request acknowledgment. Internal booking notes and card details are not included.
+When an admin approves a ride, the customer confirmation lists the rider, pickup date and time, pickup location, drop-off location or hourly duration, passenger count, and any quoted fare and special requests. This itinerary is not the initial request acknowledgment. Ride numbers, internal booking notes, and card details are not included in customer texts.
 
-To match a confirmation to a booking, look for the same ride number next to the client name in the admin dashboard or under **Ride Number** in the expanded ride details.
+To match a confirmation to a booking, use the rider name and pickup date and time. The admin dashboard still shows the ride number for internal use.
 
 Ride requests can include optional flight information (airline, flight number, or terminal). When provided, it appears in the admin ride details and confirmation itinerary. Before deploying this field to an existing database, apply `db/migrations/004_flight_information.sql` without resetting the database.
 
@@ -155,10 +159,7 @@ Database: No new sms_opt_status entry
 ## Debugging Tips
 
 ### Check Webhook Logs
-```bash
-tail -f webhook-debug.log
-```
-Shows incoming SMS from Twilio with timestamps
+Use the backend process logs (or the hosting provider's log viewer) for validation and processing events. The webhook no longer writes phone numbers or full replies to a debug file. The existing message history remains in PostgreSQL.
 
 ### Query SMS Message History
 ```sql
@@ -246,7 +247,7 @@ await sendRideConfirmationToCustomer(phone_number, ride);
 
 1. Apply the SMS migration from Step 1; do not reset an existing database.
 2. ✅ Test with each scenario above
-3. ✅ Monitor webhook-debug.log for messages
+3. ✅ Monitor the backend process logs for webhook events
 4. ✅ Verify sms_opt_status and sms_messages tables have data
 5. ✅ Share credentials securely with team
 6. ✅ Set up monitoring for failed SMS

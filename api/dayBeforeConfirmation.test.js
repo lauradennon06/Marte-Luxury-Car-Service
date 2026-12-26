@@ -3,10 +3,11 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("#db/queries/rides", () => ({
   getRideById: vi.fn(), createRide: vi.fn(), updateRideStatus: vi.fn(), updatePaidStatus: vi.fn(),
-  getRidesByPhoneNumber: vi.fn(),
+  getRidesByPhoneNumber: vi.fn(), updateRideAdmin: vi.fn(),
 }));
 vi.mock("#db/queries/smsOptStatus", () => ({
   isOptedIn: vi.fn(), getSmsPreference: vi.fn(), markOptInMessageSent: vi.fn(),
+  isNewCustomer: vi.fn(), logSMSMessage: vi.fn(),
 }));
 vi.mock("#db/queries/payments", () => ({ markCardLinkSent: vi.fn() }));
 vi.mock("#utils/sms", async (importOriginal) => ({
@@ -14,8 +15,8 @@ vi.mock("#utils/sms", async (importOriginal) => ({
   sendRideRequestNotificationToAdmin: vi.fn(),
   sendRideConfirmationToCustomer: vi.fn(),
 }));
-import { createRide, getRideById, getRidesByPhoneNumber, updateRideStatus, updatePaidStatus } from "#db/queries/rides";
-import { getSmsPreference, isOptedIn, markOptInMessageSent } from "#db/queries/smsOptStatus";
+import { createRide, getRideById, getRidesByPhoneNumber, updateRideAdmin, updateRideStatus, updatePaidStatus } from "#db/queries/rides";
+import { getSmsPreference, isNewCustomer, isOptedIn, logSMSMessage, markOptInMessageSent } from "#db/queries/smsOptStatus";
 import { verifyCardLinkToken } from "#utils/cardLink";
 
 const ride = {
@@ -60,10 +61,41 @@ function submit(body, role = "admin", path = "/42/day-before-confirmation", meth
   });
 }
 
+it("ends the customer approval text with a link to the cancellation policy", async () => {
+  const { sendRideApprovalSMS } = await import("#utils/sms");
+  await sendRideApprovalSMS(ride.phone_number, ride);
+  expect(provider).toHaveBeenCalledTimes(1);
+  const message = new URLSearchParams(provider.mock.calls[0][1].body).get("Body");
+  expect(message.trimEnd()).toMatch(
+    /Please review the cancellation policy in our Terms of Service:\nhttps:\/\/marteluxurycarservice\.com\/terms$/,
+  );
+});
+
+it("rejects past public pickups and allows later pickups using New York time", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-02T00:30:15Z"));
+    createRide.mockResolvedValue(ride);
+    for (const [pickup_date, pickup_time, status] of [
+      ["2026-11-30", "23:59", 400],
+      ["2026-12-01", "19:29", 400],
+      ["2026-12-01", "19:30:10", 400],
+      ["2026-12-01", "19:31", 201],
+      ["2026-12-02", "00:01", 201],
+    ]) {
+      const response = await submit({ ...ride, pickup_date, pickup_time }, "user", "/");
+      expect(response.status).toBe(status);
+    }
+    expect(createRide).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("records luggage and only keeps an invoice email for email delivery", async () => {
   createRide.mockResolvedValue(ride);
   for (const method of ["email", "text"]) {
-    const body = { ...ride, luggage_count: 0, invoice_delivery: method, invoice_email: " rider@example.org " };
+    const body = { ...ride, pickup_date: "2099-12-01", luggage_count: 0, invoice_delivery: method, invoice_email: " rider@example.org " };
     expect((await submit(body, "user", "/")).status).toBe(201);
     expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
       luggage_count: 0, invoice_delivery: method,
@@ -72,14 +104,84 @@ it("records luggage and only keeps an invoice email for email delivery", async (
   }
 });
 
-it("rejects invalid luggage and invoice choices before creating a ride", async () => {
+it("accepts hourly quotes without a destination and preserves hours, vehicle and invoice preferences", async () => {
+  const { dropoff_location: _dropoff, ...pickup } = ride;
+  createRide.mockResolvedValue(ride);
+  for (const [hourly_duration, vehicle_type, invoice_delivery] of [
+    ["3", undefined, "text"], ["8+", "sprinter-van", "email"],
+  ]) {
+    const body = { ...pickup, pickup_date: "2099-12-01", hourly_duration, vehicle_type,
+      invoice_delivery, invoice_email: " rider@example.org " };
+    expect((await submit(body, "user", "/")).status).toBe(201);
+    expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+      hourly_duration, vehicle_type, dropoff_location: null, luggage_count: null, flight_information: null,
+      invoice_delivery, invoice_email: invoice_delivery === "email" ? "rider@example.org" : null,
+    }), null);
+  }
+});
+
+it("keeps airport transfers distinct while requiring the same trip details as point-to-point rides", async () => {
+  createRide.mockResolvedValue(ride);
+  const trip = { ...ride, pickup_date: "2099-12-01", flight_information: "DL123" };
+  for (const service_type of ["point-to-point", "airport-transfer"]) {
+    expect((await submit({ ...trip, service_type }, "user", "/")).status).toBe(201);
+    expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+      service_type, dropoff_location: "Airport", flight_information: "DL123",
+    }), null);
+    expect((await submit({ ...trip, service_type, dropoff_location: null }, "user", "/")).status).toBe(400);
+    expect((await submit({ ...trip, service_type, hourly_duration: "3" }, "user", "/")).status).toBe(400);
+  }
+  expect((await submit({ ...trip, service_type: "hourly" }, "user", "/")).status).toBe(400);
+  expect(createRide).toHaveBeenCalledTimes(2);
+});
+
+it("rejects invalid hourly durations, invalid passenger counts, and point-to-point requests without a drop-off", async () => {
+  const { dropoff_location: _dropoff, ...pickup } = ride;
+  for (const details of [{}, { hourly_duration: "2" }, { hourly_duration: "9" },
+    { hourly_duration: "3", num_passengers: 0 }]) {
+    const response = await submit({ ...pickup, pickup_date: "2099-12-01", ...details }, "user", "/");
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBeTruthy();
+  }
+  expect(createRide).not.toHaveBeenCalled();
+});
+
+it("lets admins edit hourly duration without converting point-to-point rides", async () => {
+  const hourly = { ...ride, hourly_duration: "3", dropoff_location: null };
+  getRideById.mockResolvedValueOnce(hourly);
+  updateRideAdmin.mockResolvedValue({ ...hourly, hourly_duration: "8+" });
+
+  expect((await submit({ hourly_duration: "8+" }, "admin", "/42", "PATCH")).status).toBe(200);
+  expect(updateRideAdmin).toHaveBeenCalledWith("42", expect.objectContaining({ hourly_duration: "8+" }));
+  expect((await submit({ hourly_duration: "8+" }, "admin", "/42", "PATCH")).status).toBe(400);
+  expect(updateRideAdmin).toHaveBeenCalledTimes(1);
+});
+
+it("keeps admin vehicle, luggage and invoice choices when scheduling and editing", async () => {
+  const details = {
+    vehicle_type: "wheelchair-accessible", luggage_count: 3,
+    invoice_delivery: "email", invoice_email: "billing@example.org",
+  };
+  createRide.mockResolvedValue(ride);
+  updateRideAdmin.mockResolvedValue(ride);
+  expect((await submit({ ...ride, ...details, sms_disabled: true }, "admin", "/schedule")).status).toBe(201);
+  expect(createRide).toHaveBeenCalledWith(null, expect.objectContaining(details), ride.total_cost);
+  const edits = { vehicle_type: "sprinter-van", luggage_count: 0, invoice_delivery: "text" };
+  expect((await submit(edits, "admin", "/42", "PATCH")).status).toBe(200);
+  expect(updateRideAdmin).toHaveBeenCalledWith("42", expect.objectContaining({ ...edits, invoice_email: null }));
+});
+
+it("rejects invalid ride details before creating or editing a ride", async () => {
   for (const fields of [
+    { vehicle_type: "sedan" },
     { luggage_count: -1 }, { luggage_count: 1.5 }, { invoice_delivery: "mail" },
     { invoice_delivery: "email" }, { invoice_delivery: "email", invoice_email: "invalid" },
   ]) {
     expect((await submit({ ...ride, ...fields }, "user", "/")).status).toBe(400);
+    expect((await submit(fields, "admin", "/42", "PATCH")).status).toBe(400);
   }
   expect(createRide).not.toHaveBeenCalled();
+  expect(updateRideAdmin).not.toHaveBeenCalled();
 });
 
 it("keeps invoice details out of public phone lookups", async () => {
@@ -125,6 +227,44 @@ it("schedules a quoted ride and sends only the card acceptance link, not a reque
   expect(verifyCardLinkToken(token)).toMatchObject({ rideId: 42, amount: "125.00" });
 });
 
+it.each([true, false])("texts an hourly 8+ acknowledgment without confirming the booking (new customer: %s)", async (isNew) => {
+  const { sendRideConfirmationToCustomer, sendRideRequestNotificationToAdmin } = await vi.importActual("#utils/sms");
+  const hourly = { ...ride, hourly_duration: "8+", dropoff_location: null };
+  isNewCustomer.mockResolvedValue(isNew);
+
+  await sendRideConfirmationToCustomer(hourly.phone_number, hourly);
+  await sendRideRequestNotificationToAdmin("+12025550100", hourly);
+  const messages = provider.mock.calls.map(([, options]) => new URLSearchParams(options.body).get("Body"));
+  expect(messages).toHaveLength(isNew ? 3 : 2);
+  if (isNew) expect(messages[0]).toContain("opted in");
+  const [customer, admin] = messages.slice(-2);
+  expect(customer).toContain("hourly chauffeur quote request for 8+ hours");
+  expect(customer).toContain("confirm the exact duration");
+  expect(logSMSMessage).toHaveBeenLastCalledWith(hourly.phone_number, "outbound", customer, "ride_confirmation", hourly.id);
+  expect(admin).toContain("NEW HOURLY QUOTE REQUEST");
+  expect(admin).toContain("Station (Hourly chauffeur: 8+ hours requested)");
+  expect(admin).not.toContain("null");
+});
+
+it("includes the requested hours instead of a drop-off in the quote and day-before texts", async () => {
+  const hourly = { ...ride, hourly_duration: "3", dropoff_location: null };
+  createRide.mockResolvedValue(hourly);
+  getRideById.mockResolvedValue(hourly);
+  getSmsPreference.mockResolvedValue(null);
+
+  expect((await submit({ ...hourly, sms_consent: true }, "admin", "/schedule")).status).toBe(201);
+  expect((await submit({ driverName: "Lee" })).status).toBe(200);
+  const messages = provider.mock.calls.map(([, options]) => new URLSearchParams(options.body).get("Body"));
+  expect(messages).toHaveLength(2);
+  for (const text of messages) {
+    expect(text).toContain("From: Station");
+    expect(text).toContain("Hourly chauffeur: 3 hours requested");
+    expect(text).not.toContain("To:");
+  }
+  expect(messages[0]).toContain("save your card");
+  expect(messages[1]).toContain("Driver: Lee");
+});
+
 it("refuses unauthorized, invalid and opted-out admin scheduling without sending", async () => {
   const body = { ...ride, sms_consent: true };
   expect((await submit(body, "user", "/schedule")).status).toBe(403);
@@ -134,21 +274,55 @@ it("refuses unauthorized, invalid and opted-out admin scheduling without sending
   expect(provider).not.toHaveBeenCalled();
 });
 
-it.each([{}, {driverName:"Lee"}, {driverPhone:"202-555-0102"}, {driverName:"Lee", driverPhone:"202-555-0102"}])(
-  "submits the itinerary with only the supplied driver fields: %o", async (fields) => {
+it.each([
+  {}, { driverName: "Lee" }, { driverPhone: "202-555-0102" },
+  { plateNumber: " ABC-1234 " }, { plateNumber: "  " },
+  { vehicleType: " Luxury SUV " }, { vehicleType: "  " },
+  { driverName: "Lee", driverPhone: "202-555-0102", plateNumber: "ABC-1234", vehicleType: "Luxury SUV" },
+])(
+  "submits the itinerary with only the supplied driver and vehicle fields: %o", async (fields) => {
     expect((await submit(fields)).status).toBe(200);
     expect(provider).toHaveBeenCalledTimes(1);
     const sms = new URLSearchParams(provider.mock.calls[0][1].body);
     expect(sms.get("To")).toBe(ride.phone_number);
     const text = sms.get("Body");
-    for (const part of ["Ride #42", "Test Rider", "Dec 1, 2026 at 5:30 AM", "Station", "Airport", "Passengers: 2", "$125.00", "Booster seat"]) {
+    for (const part of ["Test Rider", "Dec 1, 2026 at 5:30 AM", "Station", "Airport", "Passengers: 2", "$125.00", "Booster seat"]) {
       expect(text).toContain(part);
     }
     expect(text.includes("Driver: Lee")).toBe(Boolean(fields.driverName));
     expect(text.includes("Driver phone: 202-555-0102")).toBe(Boolean(fields.driverPhone));
+    if (fields.plateNumber?.trim()) expect(text).toContain("License plate: ABC-1234");
+    else expect(text).not.toContain("License plate:");
+    if (fields.vehicleType?.trim()) expect(text.split("\n")).toContain("Vehicle type: Luxury SUV");
+    else expect(text).not.toContain("Vehicle type:");
     expect(text).not.toContain(ride.notes);
+    expect(text).not.toContain(`Ride #${ride.id}`);
   },
 );
+
+it("keeps ride numbers out of customer cancellation, hourly payment and completion texts", async () => {
+  const { sendRideCancellationToCustomer, sendPaymentReminderSMS, sendRideCompletionSMS } = await vi.importActual("#utils/sms");
+  const hourly = { ...ride, hourly_duration: "3", dropoff_location: null };
+  await sendRideCancellationToCustomer(ride);
+  await sendPaymentReminderSMS(hourly.phone_number, hourly);
+  await sendRideCompletionSMS(hourly.phone_number, hourly);
+  const messages = provider.mock.calls.map(([, options]) => new URLSearchParams(options.body).get("Body"));
+  expect(messages).toHaveLength(3);
+  expect(messages[0]).toContain("has been cancelled");
+  expect(messages[1]).toContain("Total due: $125.00");
+  expect(messages[2]).toContain("hourly chauffeur ride is complete");
+  for (const message of messages) expect(message).not.toContain(`#${ride.id}`);
+});
+
+it.each([
+  ["plateNumber", [123, "A".repeat(21), "ABC\n123"]],
+  ["vehicleType", [123, "A".repeat(61), "SUV\nSedan"]],
+])("rejects invalid %s before sending a confirmation", async (field, invalidValues) => {
+  for (const value of invalidValues) {
+    expect((await submit({ [field]: value })).status).toBe(400);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
 
 it("does not send without admin access, an approved ride and SMS consent", async () => {
   expect((await submit({}, "user")).status).toBe(403);
@@ -156,5 +330,68 @@ it("does not send without admin access, an approved ride and SMS consent", async
   expect((await submit({})).status).toBe(409);
   isOptedIn.mockResolvedValue(false);
   expect((await submit({})).status).toBe(409);
+  expect(provider).not.toHaveBeenCalled();
+});
+
+const reviewPath = "/42/review-request";
+const reviewConfirmation = { rideCompleted: true, reviewSmsConsent: true };
+const reviewUrl = "https://g.page/r/example/review";
+const pastRide = { ...ride, pickup_date: "2020-12-01" };
+
+it("does not send a review text when the release flag is unset, even with a configured link", async () => {
+  vi.stubEnv("ENABLE_RIDE_REVIEW_SMS", undefined);
+  vi.stubEnv("GOOGLE_REVIEW_URL", reviewUrl);
+  getRideById.mockResolvedValue(pastRide);
+
+  expect((await submit(reviewConfirmation, "admin", reviewPath)).status).toBe(404);
+  expect(getRideById).not.toHaveBeenCalled();
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("sends a manual thank-you and direct Google review link without changing the ride", async () => {
+  vi.stubEnv("ENABLE_RIDE_REVIEW_SMS", "true");
+  vi.stubEnv("GOOGLE_REVIEW_URL", reviewUrl);
+  getRideById.mockResolvedValue(pastRide);
+
+  expect((await submit(reviewConfirmation, "admin", reviewPath)).status).toBe(200);
+  expect(provider).toHaveBeenCalledTimes(1);
+  const sms = new URLSearchParams(provider.mock.calls[0][1].body);
+  expect(sms.get("To")).toBe(ride.phone_number);
+  const message = sms.get("Body");
+  expect(message).toMatch(/^Thank you for riding with Marte Luxury Car Service\./);
+  expect(message.split("\n")).toContain(reviewUrl);
+  expect(message).toContain("info@marteluxurycarservice.com");
+  expect(message.endsWith("Reply OPT OUT to opt out.")).toBe(true);
+  expect(updateRideStatus).not.toHaveBeenCalled();
+});
+
+it("blocks review texts without confirmed service and consent, or for ineligible rides", async () => {
+  vi.stubEnv("ENABLE_RIDE_REVIEW_SMS", "true");
+  vi.stubEnv("GOOGLE_REVIEW_URL", reviewUrl);
+  expect((await submit(reviewConfirmation, "user", reviewPath)).status).toBe(403);
+  for (const body of [{ rideCompleted: true }, { reviewSmsConsent: true }]) {
+    expect((await submit(body, "admin", reviewPath)).status).toBe(400);
+  }
+  for (const ineligibleRide of [
+    { ...pastRide, pickup_date: "2099-12-01" },
+    { ...pastRide, status: "cancelled" },
+    { ...pastRide, sms_disabled: true },
+  ]) {
+    getRideById.mockResolvedValueOnce(ineligibleRide);
+    expect((await submit(reviewConfirmation, "admin", reviewPath)).status).toBe(409);
+  }
+  getRideById.mockResolvedValue(pastRide);
+  isOptedIn.mockResolvedValue(false);
+  expect((await submit(reviewConfirmation, "admin", reviewPath)).status).toBe(409);
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it("does not send a review text without a configured Google review link", async () => {
+  vi.stubEnv("ENABLE_RIDE_REVIEW_SMS", "true");
+  getRideById.mockResolvedValue(pastRide);
+  for (const url of ["", "https://g.page.example/r/wrong/review"]) {
+    vi.stubEnv("GOOGLE_REVIEW_URL", url);
+    expect((await submit(reviewConfirmation, "admin", reviewPath)).status).toBe(503);
+  }
   expect(provider).not.toHaveBeenCalled();
 });

@@ -1,8 +1,8 @@
 import { Router } from "express";
+import twilio from "twilio";
 import { getUnconfirmedRideIdsByPhone } from "#db/queries/rides";
 import { sendCancellationReviewToAdmin } from "#utils/sms";
 import {
-  isOptedIn,
   setOptInStatus,
   logSMSMessage,
 } from "#db/queries/smsOptStatus";
@@ -10,18 +10,29 @@ import {
   sendOptOutConfirmationSMS,
   sendOptInConfirmationSMS,
 } from "#utils/sms";
-import fs from "fs";
-import path from "path";
 
 const router = Router();
 
-// File-based logging for debugging webhooks
-const logFile = path.join(process.cwd(), "webhook-debug.log");
-function log(message) {
-  const timestamp = new Date().toISOString();
-  const logLine = `[${timestamp}] ${message}\n`;
-  process.stderr.write(logLine); // Write to stderr (appears in terminal)
-  fs.appendFileSync(logFile, logLine); // Also write to file
+function verifyTwilioRequest(req, res, next) {
+  const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const baseUrl = process.env.TWILIO_WEBHOOK_BASE_URL?.trim();
+  const publicUrl = baseUrl && URL.canParse(baseUrl) ? new URL(baseUrl) : null;
+  if (!authToken || !publicUrl || publicUrl.protocol !== "https:" || publicUrl.pathname !== "/" ||
+      publicUrl.username || publicUrl.password || publicUrl.search || publicUrl.hash) {
+    console.error("Twilio webhook validation is not configured.");
+    return res.status(503).send("Webhook is not configured");
+  }
+
+  const signature = req.get("X-Twilio-Signature");
+  // Twilio signs the public HTTPS URL, not the internal URL behind the hosting proxy.
+  const callbackUrl = `${publicUrl.origin}${req.originalUrl}`;
+  if (!signature || !req.is("application/x-www-form-urlencoded") || !req.body ||
+      Object.values(req.body).some(value => typeof value !== "string") ||
+      !twilio.validateRequest(authToken, signature, callbackUrl, req.body)) {
+    console.warn("Twilio webhook request failed validation.");
+    return res.status(403).send("Forbidden");
+  }
+  next();
 }
 
 // Health check endpoint to verify webhook router is working
@@ -31,16 +42,13 @@ router.get("/health", (req, res) => {
 });
 
 // POST /webhooks/twilio/sms - Receive incoming SMS from Twilio
-router.post("/twilio/sms", async (req, res) => {
+router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
   try {
-    const { MessageSid, From, To, Body, NumMedia } = req.body;
-
-    log("📨 Incoming SMS from Twilio:");
-    log(`  From: ${From}`);
-    log(`  To: ${To}`);
-    log(`  Message: ${Body}`);
-    log(`  Message SID: ${MessageSid}`);
-    log(`  Media: ${NumMedia || 0} attachments`);
+    const { MessageSid, From, Body } = req.body;
+    if (!MessageSid || !From || typeof Body !== "string") {
+      console.warn("Twilio SMS webhook is missing required fields.");
+      return res.status(400).send("Missing SMS fields");
+    }
 
     // Parse customer response
     const response = Body.trim().toUpperCase();
@@ -52,7 +60,7 @@ router.post("/twilio/sms", async (req, res) => {
     if (response === "OPT OUT") {
       await setOptInStatus(From, false);
       await sendOptOutConfirmationSMS(From);
-      log(`✅ Customer ${From} opted OUT`);
+      console.info("Twilio SMS opt-out processed.");
       return res.type("application/xml").send("<Response/>");
     }
 
@@ -60,7 +68,7 @@ router.post("/twilio/sms", async (req, res) => {
     if (response === "OPT IN") {
       await setOptInStatus(From, true);
       await sendOptInConfirmationSMS(From);
-      log(`✅ Customer ${From} opted IN`);
+      console.info("Twilio SMS opt-in processed.");
       return res.type("application/xml").send("<Response/>");
     }
 
@@ -68,7 +76,8 @@ router.post("/twilio/sms", async (req, res) => {
     if (response === "DECLINE") {
       const adminPhoneNumber = process.env.ADMIN_PHONE_NUMBER;
       if (!adminPhoneNumber) {
-        throw new Error("ADMIN_PHONE_NUMBER is required for cancellation notifications");
+        console.error("ADMIN_PHONE_NUMBER is required for cancellation notifications.");
+        return res.status(503).send("Cancellation notification is not configured");
       }
       const matchingIds = await getUnconfirmedRideIdsByPhone(From);
       await sendCancellationReviewToAdmin(adminPhoneNumber, From, matchingIds);
@@ -81,7 +90,7 @@ router.post("/twilio/sms", async (req, res) => {
   <Message>${declineMessage}</Message>
 </Response>`;
 
-      log(`✅ Customer ${From} declined booking`);
+      console.info("Twilio SMS decline processed.");
       res.type("application/xml");
       return res.send(twiml);
     }
@@ -107,35 +116,19 @@ router.post("/twilio/sms", async (req, res) => {
     res.type("application/xml");
     res.send(twiml);
   } catch (error) {
-    log("❌ Error handling Twilio webhook:" + error.message);
-    log(error.stack);
+    console.error("Twilio SMS processing failed.", { type: error instanceof Error ? error.name : "Unknown" });
     res.status(500).send("Error processing message");
   }
 });
 
 // POST /webhooks/twilio/call - Receive incoming calls from Twilio (optional)
-router.post("/twilio/call", (req, res) => {
-  try {
-    const { CallSid, From, To, CallStatus } = req.body;
-
-    console.log("📞 Incoming call from Twilio:");
-    console.log(`  From: ${From}`);
-    console.log(`  To: ${To}`);
-    console.log(`  Status: ${CallStatus}`);
-    console.log(`  Call SID: ${CallSid}`);
-
-    // Respond with TwiML
-    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+router.post("/twilio/call", verifyTwilioRequest, (req, res) => {
+  const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say>Thank you for calling Marte Luxury Car Service. Please hold while we connect you.</Say>
 </Response>`;
 
-    res.type("application/xml");
-    res.send(twiml);
-  } catch (error) {
-    console.error("❌ Error handling call webhook:", error.message);
-    res.status(500).send("Error processing call");
-  }
+  res.type("application/xml").send(twiml);
 });
 
 export default router;

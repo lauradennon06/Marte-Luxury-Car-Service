@@ -47,3 +47,6 @@ CREATE TABLE rides (
 \ir migrations/004_flight_information.sql
 \ir migrations/005_ride_sms_disabled.sql
 \ir migrations/006_ride_details.sql
+\ir migrations/007_ride_vehicle.sql
+\ir migrations/008_hourly_rides.sql
+\ir migrations/009_ride_service_type.sql

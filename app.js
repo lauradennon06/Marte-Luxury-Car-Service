@@ -18,7 +18,7 @@ app.use(morgan("dev"));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Webhook routes don't need authentication
+// Twilio callbacks use signatures instead of a user login.
 app.use("/webhooks", webhooksRouter);
 
 app.use(getUserFromToken);

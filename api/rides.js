@@ -18,6 +18,7 @@ import {
 import {
   sendRideApprovalSMS,
   sendDayBeforeSMS,
+  sendRideReviewSMS,
   sendPaymentReminderSMS,
   sendRideCompletionSMS,
   sendRideRequestNotificationToAdmin,
@@ -31,11 +32,21 @@ import { getSmsPreference, isOptedIn, markOptInMessageSent } from "#db/queries/s
 
 const router = Router();
 
+function newYorkTime() {
+  return new Date().toLocaleString("sv-SE", { timeZone: "America/New_York" });
+}
+
 router.post("/:id/day-before-confirmation", requireUser, async (req, res) => {
   if (req.user.role !== "admin") {
     return res.status(403).json({ error: "Admin access required." });
   }
-  const { driverName = "", driverPhone = "" } = req.body ?? {};
+  const { driverName = "", driverPhone = "", plateNumber = "", vehicleType = "" } = req.body ?? {};
+  if (typeof vehicleType !== "string" || vehicleType.length > 60 || /[\r\n]/.test(vehicleType)) {
+    return res.status(400).json({ error: "Enter a vehicle type of 60 characters or fewer on one line, or leave it blank." });
+  }
+  if (typeof plateNumber !== "string" || plateNumber.length > 20 || /[\r\n]/.test(plateNumber)) {
+    return res.status(400).json({ error: "Enter a license plate number of 20 characters or fewer, or leave it blank." });
+  }
   if (typeof driverName !== "string" || driverName.length > 100 || /[\r\n]/.test(driverName) ||
       typeof driverPhone !== "string" || driverPhone.length > 30 ||
       (driverPhone.trim() && (!/^\+?[\d ().-]+$/.test(driverPhone.trim()) ||
@@ -52,9 +63,44 @@ router.post("/:id/day-before-confirmation", requireUser, async (req, res) => {
     return res.status(409).json({ error: "Not sent: this number has no current SMS opt-in." });
   }
   try {
-    await sendDayBeforeSMS(ride, driverName.trim(), driverPhone.trim());
+    await sendDayBeforeSMS(ride, driverName.trim(), driverPhone.trim(), plateNumber.trim(), vehicleType.trim());
   } catch (err) {
     console.error("Day-before SMS failed:", err.message);
+    return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });
+  }
+  res.json({ success: true });
+});
+
+router.post("/:id/review-request", requireUser, async (req, res) => {
+  if (req.user.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  if (process.env.ENABLE_RIDE_REVIEW_SMS !== "true") {
+    return res.status(404).json({ error: "Ride review texts are not enabled." });
+  }
+  if (req.body?.rideCompleted !== true || req.body?.reviewSmsConsent !== true) {
+    return res.status(400).json({ error: "Confirm the ride took place and the customer agreed to a review request by text." });
+  }
+  const ride = await getRideById(req.params.id);
+  if (!ride) return res.status(404).json({ error: "Ride not found." });
+  const pickupDate = typeof ride.pickup_date === "string"
+    ? ride.pickup_date.slice(0, 10)
+    : ride.pickup_date?.toLocaleDateString("sv-SE");
+  if (!["approved", "completed"].includes(ride.status) || !pickupDate || !ride.pickup_time ||
+      `${pickupDate} ${ride.pickup_time}` >= newYorkTime()) {
+    return res.status(409).json({ error: "Review requests are only available after an approved or completed ride's pickup time." });
+  }
+  if (ride.sms_disabled || !(await isOptedIn(ride.phone_number))) {
+    return res.status(409).json({ error: "Not sent: this booking is not opted in to text updates." });
+  }
+  const reviewUrl = process.env.GOOGLE_REVIEW_URL?.trim();
+  if (!reviewUrl || !/^https:\/\/(?:g\.page\/r\/[\w-]+\/review\/?|search\.google\.com\/local\/writereview\?placeid=[\w-]+)$/.test(reviewUrl)) {
+    return res.status(503).json({ error: "Configure the Google Business Profile review link before sending." });
+  }
+  try {
+    await sendRideReviewSMS(ride.phone_number, reviewUrl);
+  } catch (err) {
+    console.error("Ride review SMS failed:", err.message);
     return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });
   }
   res.json({ success: true });
@@ -65,7 +111,6 @@ const requiredRideFields = requireBody(
     "last_name",
     "phone_number",
     "pickup_location",
-    "dropoff_location",
     "pickup_date",
     "pickup_time",
     "num_passengers",
@@ -80,37 +125,80 @@ async function textSavedQuote(ride) {
   await markCardLinkSent(ride.id);
 }
 
+function rideDetailsError({ hourly_duration, vehicle_type, luggage_count, invoice_delivery, invoice_email }) {
+  if (hourly_duration !== undefined && !["3", "4", "5", "6", "7", "8+"].includes(hourly_duration)) {
+    return "Choose a duration of 3 to 7 hours or 8+ hours.";
+  }
+  if (vehicle_type !== undefined &&
+      !["luxury-sedan", "luxury-suv", "sprinter-van", "wheelchair-accessible", "other"].includes(vehicle_type)) {
+    return "Choose a valid vehicle type.";
+  }
+  if (luggage_count !== undefined &&
+      (!Number.isInteger(luggage_count) || luggage_count < 0 || luggage_count > 2147483647)) {
+    return "Enter a whole number of bags, starting at zero.";
+  }
+  if (invoice_delivery !== undefined && !["text", "email"].includes(invoice_delivery)) {
+    return "Choose text or email for invoice delivery.";
+  }
+  if (invoice_delivery === "email" &&
+      (typeof invoice_email !== "string" || invoice_email.trim().length > 254 ||
+       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invoice_email.trim()))) {
+    return "Enter a valid invoice email address.";
+  }
+}
+
 function createRideHandler(adminScheduled) {
   return async (req, res, next) => {
     try {
       const {
+        service_type = req.body.hourly_duration === undefined ? "point-to-point" : "hourly",
         first_name,
         last_name,
         phone_number,
         email,
         pickup_location,
         dropoff_location,
+        hourly_duration,
         pickup_date,
         pickup_time,
         num_passengers,
         special_requests,
         flight_information,
+        vehicle_type,
         luggage_count,
         invoice_delivery,
         invoice_email,
       } = req.body;
 
-      if (luggage_count !== undefined &&
-          (!Number.isInteger(luggage_count) || luggage_count < 0 || luggage_count > 2147483647)) {
-        return res.status(400).json({ error: "Enter a whole number of bags, starting at zero." });
+      const error = rideDetailsError(req.body);
+      if (error) return res.status(400).json({ error });
+
+      if (!["point-to-point", "airport-transfer", "hourly"].includes(service_type)) {
+        return res.status(400).json({ error: "Choose a valid service type." });
       }
-      if (invoice_delivery !== undefined && !["text", "email"].includes(invoice_delivery)) {
-        return res.status(400).json({ error: "Choose text or email for invoice delivery." });
+      const hourly = service_type === "hourly";
+      if (hourly !== (hourly_duration !== undefined)) {
+        return res.status(400).json({ error: hourly
+          ? "Choose a duration for hourly service."
+          : "Requested hours are only available for hourly service." });
       }
-      if (invoice_delivery === "email" &&
-          (typeof invoice_email !== "string" || invoice_email.trim().length > 254 ||
-           !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(invoice_email.trim()))) {
-        return res.status(400).json({ error: "Enter a valid invoice email address." });
+      if (!hourly && (typeof dropoff_location !== "string" || !dropoff_location.trim())) {
+        return res.status(400).json({ error: "Enter a drop-off location for a point-to-point ride." });
+      }
+      if (hourly && (typeof pickup_location !== "string" || !pickup_location.trim() ||
+          !["number", "string"].includes(typeof num_passengers) ||
+          !Number.isInteger(Number(num_passengers)) || Number(num_passengers) < 1 ||
+          Number(num_passengers) > 2147483647)) {
+        return res.status(400).json({ error: "Enter a pickup location and a positive whole number of passengers." });
+      }
+
+      if (!adminScheduled) {
+        const now = newYorkTime();
+        if (typeof pickup_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(pickup_date) ||
+            typeof pickup_time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(pickup_time) ||
+            `${pickup_date} ${pickup_time.padEnd(8, ":00")}` < now) {
+          return res.status(400).json({ error: "Choose a valid pickup date and time that hasn't passed in New York." });
+        }
       }
 
       if (flight_information != null &&
@@ -137,18 +225,21 @@ function createRideHandler(adminScheduled) {
         }
       }
       const ride = await createRide(adminScheduled ? null : userId, {
+        service_type,
         first_name,
         last_name,
         phone_number,
         email,
         pickup_location,
-        dropoff_location,
+        dropoff_location: hourly ? null : dropoff_location,
+        hourly_duration,
         pickup_date,
         pickup_time,
         num_passengers,
         special_requests,
-        flight_information: flight_information?.trim() || null,
-        luggage_count,
+        flight_information: hourly ? null : flight_information?.trim() || null,
+        vehicle_type,
+        luggage_count: hourly ? null : luggage_count,
         invoice_delivery,
         invoice_email: invoice_delivery === "email" ? invoice_email.trim() : null,
         sms_disabled: noTexts,
@@ -377,6 +468,15 @@ router.patch("/:id", requireUser, async (req, res, next) => {
 
     // Admin users can update any ride with ride request fields
     if (req.user.role === "admin") {
+      const error = rideDetailsError(req.body);
+      if (error) return res.status(400).json({ error });
+      if (req.body.hourly_duration !== undefined) {
+        const ride = await getRideById(req.params.id);
+        if (!ride) return res.status(404).json({ error: "Ride not found." });
+        if (!ride.hourly_duration) {
+          return res.status(400).json({ error: "Only hourly rides have a requested duration." });
+        }
+      }
       if (req.body.flight_information != null &&
           (typeof req.body.flight_information !== "string" || req.body.flight_information.length > 200)) {
         return res.status(400).json({ error: "Flight information must be text of 200 characters or fewer." });
@@ -395,7 +495,12 @@ router.patch("/:id", requireUser, async (req, res, next) => {
       } = req.body;
 
       updatedRide = await updateRideAdmin(req.params.id, {
+        hourly_duration: req.body.hourly_duration,
         flight_information: req.body.flight_information,
+        vehicle_type: req.body.vehicle_type,
+        luggage_count: req.body.luggage_count,
+        invoice_delivery: req.body.invoice_delivery,
+        invoice_email: req.body.invoice_delivery === "email" ? req.body.invoice_email.trim() : null,
         first_name,
         last_name,
         phone_number,

@@ -21,8 +21,8 @@ export async function createRide(userId, rideData, quote = null) {
   } = rideData;
 
   const result = await client.query(
-    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled, luggage_count, invoice_delivery, invoice_email)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled, luggage_count, invoice_delivery, invoice_email, vehicle_type, hourly_duration, service_type)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
      RETURNING *`,
     [
       userId,
@@ -43,6 +43,9 @@ export async function createRide(userId, rideData, quote = null) {
       luggage_count,
       invoice_delivery,
       invoice_email,
+      rideData.vehicle_type,
+      rideData.hourly_duration,
+      rideData.service_type ?? (rideData.hourly_duration ? "hourly" : "point-to-point"),
     ],
   );
 
@@ -285,12 +288,17 @@ export async function updateRideAdmin(rideId, updates) {
          phone_number = COALESCE($3, phone_number),
          email = COALESCE($4, email),
          pickup_location = COALESCE($5, pickup_location),
-         dropoff_location = COALESCE($6, dropoff_location),
+         dropoff_location = CASE WHEN hourly_duration IS NULL THEN COALESCE($6, dropoff_location) END,
          pickup_date = COALESCE($7, pickup_date),
          pickup_time = COALESCE($8, pickup_time),
          num_passengers = COALESCE($9, num_passengers),
          special_requests = COALESCE($10, special_requests),
          flight_information = NULLIF(COALESCE($12, flight_information), ''),
+         vehicle_type = COALESCE($13, vehicle_type),
+         luggage_count = COALESCE($14, luggage_count),
+         invoice_delivery = COALESCE($15, invoice_delivery),
+         invoice_email = CASE WHEN $15::text IS NULL THEN invoice_email ELSE $16 END,
+         hourly_duration = CASE WHEN hourly_duration IS NOT NULL THEN COALESCE($17, hourly_duration) END,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $11
      RETURNING *`,
@@ -307,6 +315,11 @@ export async function updateRideAdmin(rideId, updates) {
       special_requests,
       rideId,
       updates.flight_information?.trim(),
+      updates.vehicle_type,
+      updates.luggage_count,
+      updates.invoice_delivery,
+      updates.invoice_email,
+      updates.hourly_duration,
     ],
   );
 

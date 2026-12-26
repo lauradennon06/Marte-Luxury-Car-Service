@@ -9,6 +9,8 @@ const accountSid = process.env.TWILIO_ACCOUNT_SID;
 const apiKeySid = process.env.TWILIO_API_KEY_SID;
 const apiKeySecret = process.env.TWILIO_API_KEY_SECRET;
 const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
+const twilioConfigured =
+  accountSid && apiKeySid && apiKeySecret && twilioPhoneNumber;
 
 // Format phone number to E.164 format required by Twilio
 function formatPhoneNumber(phoneNumber) {
@@ -60,7 +62,7 @@ async function sendSMS(toNumber, message) {
   // Format the phone number to E.164 format
   const formattedNumber = formatPhoneNumber(toNumber);
 
-  if (!accountSid || !apiKeySid || !apiKeySecret || !twilioPhoneNumber) {
+  if (!twilioConfigured) {
     console.log(
       `[SMS LOG] To: ${formattedNumber}\nMessage: ${message}\n(SMS credentials not configured)`,
     );
@@ -116,38 +118,61 @@ async function sendSMS(toNumber, message) {
   }
 }
 
+function rideDestinationLine(ride) {
+  return ride.hourly_duration
+    ? `Hourly chauffeur: ${ride.hourly_duration} hours requested`
+    : `To: ${ride.dropoff_location}`;
+}
+
+function rideRouteSummary(ride) {
+  return ride.hourly_duration
+    ? `${ride.pickup_location} (${rideDestinationLine(ride)})`
+    : `${ride.pickup_location} → ${ride.dropoff_location}`;
+}
+
 function confirmedRideLines(ride) {
-  const date = typeof ride.pickup_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(ride.pickup_date)
-    ? new Date(`${ride.pickup_date}T00:00:00`)
-    : new Date(ride.pickup_date);
+  const date =
+    typeof ride.pickup_date === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(ride.pickup_date)
+      ? new Date(`${ride.pickup_date}T00:00:00`)
+      : new Date(ride.pickup_date);
   const pickupDate = date.toLocaleDateString("en-US", {
-    weekday: "short", month: "short", day: "numeric", year: "numeric",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
   });
   return [
-    `Ride #${ride.id}`,
     `Rider: ${ride.first_name} ${ride.last_name}`,
     `Pickup: ${pickupDate} at ${formatTimeToAmPm(ride.pickup_time)}`,
     `From: ${ride.pickup_location}`,
-    `To: ${ride.dropoff_location}`,
+    rideDestinationLine(ride),
     `Passengers: ${ride.num_passengers}`,
     ...(ride.flight_information ? [`Flight: ${ride.flight_information}`] : []),
-    ...(ride.total_cost != null ? [`Quoted fare: $${Number(ride.total_cost).toFixed(2)}`] : []),
-    ...(ride.special_requests?.trim() ? [`Special requests: ${ride.special_requests.trim()}`] : []),
+    ...(ride.total_cost != null
+      ? [`Quoted fare: $${Number(ride.total_cost).toFixed(2)}`]
+      : []),
+    ...(ride.special_requests?.trim()
+      ? [`Special requests: ${ride.special_requests.trim()}`]
+      : []),
   ];
 }
 
 export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   try {
     const message = [
-      "Your ride is confirmed",
+      "Your ride is now confirmed!",
       "",
       ...confirmedRideLines(rideDetails),
       "",
-      "We'll send your driver details and final confirmation the day before your ride.",
+      "We will send your driver details and final confirmation the day before your ride.",
       "",
       "Need to make a change?",
       "Call +1 (914) 906-5308",
       "Email info@marteluxurycarservice.com",
+      "",
+      "Please review the cancellation policy in our Terms of Service:",
+      "https://marteluxurycarservice.com/terms",
     ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {
@@ -156,28 +181,55 @@ export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   }
 }
 
-export async function sendDayBeforeSMS(ride, driverName, driverPhone) {
-  if (!accountSid || !apiKeySid || !apiKeySecret || !twilioPhoneNumber) {
+export async function sendDayBeforeSMS(
+  ride,
+  driverName,
+  driverPhone,
+  plateNumber,
+  vehicleType,
+) {
+  if (!twilioConfigured) {
     throw new Error("Twilio is not configured for day-before confirmations");
   }
-  const driver = [
+  const driverAndVehicle = [
     ...(driverName ? [`Driver: ${driverName}`] : []),
     ...(driverPhone ? [`Driver phone: ${driverPhone}`] : []),
+    ...(vehicleType ? [`Vehicle type: ${vehicleType}`] : []),
+    ...(plateNumber ? [`License plate: ${plateNumber}`] : []),
   ];
   const message = [
     "Marte Luxury Car Service: Final ride confirmation",
     "",
     ...confirmedRideLines(ride),
-    ...(driver.length ? ["", ...driver] : []),
+    ...(driverAndVehicle.length ? ["", ...driverAndVehicle] : []),
     "",
     "For changes, call +1 (914) 906-5308.",
   ].join("\n");
   return sendSMS(ride.phone_number, message);
 }
 
+export async function sendRideReviewSMS(customerPhone, reviewUrl) {
+  if (!twilioConfigured) {
+    throw new Error("Twilio is not configured for ride review requests");
+  }
+  const message = [
+    "Thank you for riding with Marte Luxury Car Service.",
+    "Leave us a review on Google:",
+    reviewUrl,
+    "",
+    "Less than a 5 star experience? Email us directly at info@marteluxurycarservice.com. We always appreciate your honest feedback.",
+    "",
+    "Reply OPT OUT to opt out.",
+  ].join("\n");
+  return sendSMS(customerPhone, message);
+}
+
 export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
   try {
-    const message = `Payment reminder: ${rideDetails.car_make} ${rideDetails.car_model} - Total due: $${rideDetails.total_cost}`;
+    const service = rideDetails.hourly_duration
+      ? "Hourly chauffeur ride"
+      : `${rideDetails.car_make} ${rideDetails.car_model}`;
+    const message = `Payment reminder: ${service} - Total due: $${rideDetails.total_cost}`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
     console.error("❌ Error sending payment reminder SMS:", error.message);
@@ -187,7 +239,9 @@ export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
 
 export async function sendRideCompletionSMS(customerPhone, rideDetails) {
   try {
-    const message = `Completed! Your ${rideDetails.car_make} ${rideDetails.car_model} is ready to pick up. Thank you for choosing Marte!`;
+    const message = rideDetails.hourly_duration
+      ? "Your hourly chauffeur ride is complete. Thank you for choosing Marte!"
+      : `Completed! Your ${rideDetails.car_make} ${rideDetails.car_model} is ready to pick up. Thank you for choosing Marte!`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
     console.error("❌ Error sending completion SMS:", error.message);
@@ -206,7 +260,10 @@ export async function sendRideRequestNotificationToAdmin(
       { weekday: "short", month: "short", day: "numeric" },
     );
     const pickupTime = formatTimeToAmPm(rideDetails.pickup_time);
-    const message = `📍 NEW RIDE REQUEST: ${fullName} | ${rideDetails.phone_number} | Pickup: ${rideDetails.pickup_location} → ${rideDetails.dropoff_location} | ${pickupDate} at ${pickupTime} | Log in to confirm: https://marteluxurycarservice.com/admin`;
+    const heading = rideDetails.hourly_duration
+      ? "NEW HOURLY QUOTE REQUEST"
+      : "NEW RIDE REQUEST";
+    const message = `${heading}: ${fullName} | ${rideDetails.phone_number} | Pickup: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to confirm: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
     console.error("❌ Error sending admin notification SMS:", error.message);
@@ -233,37 +290,28 @@ export async function sendRideConfirmationToCustomer(
         rideDetails.id,
       );
       await markOptInMessageSent(customerPhone);
-
-      // Then send the regular confirmation message
-      const confirmationMessage = `Thank you for requesting your ride with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.
-
-For assistance, call 914-906-5308 or email info@martecarservice.com.
-
-To cancel this request, reply DECLINE.`;
-      await sendSMS(customerPhone, confirmationMessage);
-      await logSMSMessage(
-        customerPhone,
-        "outbound",
-        confirmationMessage,
-        "ride_confirmation",
-        rideDetails.id,
-      );
-    } else {
-      // RETURNING CUSTOMER FLOW: Just send the confirmation message
-      const confirmationMessage = `Thank you for requesting your ride with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.
-
-For assistance, call 914-906-5308 or email info@martecarservice.com.
-
-To cancel this request, reply DECLINE.`;
-      await sendSMS(customerPhone, confirmationMessage);
-      await logSMSMessage(
-        customerPhone,
-        "outbound",
-        confirmationMessage,
-        "ride_confirmation",
-        rideDetails.id,
-      );
     }
+
+    const acknowledgment = rideDetails.hourly_duration
+      ? `Marte Luxury Car Service received your hourly chauffeur quote request for ${rideDetails.hourly_duration} hours. ${
+          rideDetails.hourly_duration === "8+"
+            ? "We'll contact you to confirm the exact duration and provide a quote."
+            : "We'll follow up with a quote shortly."
+        }`
+      : `Thank you for your ${isNew ? "request" : "ride request"} with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.`;
+    const confirmationMessage = `${acknowledgment}
+
+For assistance, call 914-906-5308 or email info@martecarservice.com.
+
+To cancel this request, reply DECLINE.`;
+    await sendSMS(customerPhone, confirmationMessage);
+    await logSMSMessage(
+      customerPhone,
+      "outbound",
+      confirmationMessage,
+      "ride_confirmation",
+      rideDetails.id,
+    );
 
     return true;
   } catch (error) {
@@ -284,7 +332,7 @@ export async function sendCustomerConfirmedNotificationToAdmin(
       { weekday: "short", month: "short", day: "numeric" },
     );
     const pickupTime = formatTimeToAmPm(rideDetails.pickup_time);
-    const message = `✅ CUSTOMER CONFIRMED: ${fullName} | ${rideDetails.phone_number} | Accepted price quote of $${rideDetails.total_cost} | Route: ${rideDetails.pickup_location} → ${rideDetails.dropoff_location} | ${pickupDate} at ${pickupTime} | Log in to complete: https://marteluxurycarservice.com/admin`;
+    const message = `✅ CUSTOMER CONFIRMED: ${fullName} | ${rideDetails.phone_number} | Accepted price quote of $${rideDetails.total_cost} | Route: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to complete: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
     console.error(
@@ -295,24 +343,36 @@ export async function sendCustomerConfirmedNotificationToAdmin(
   }
 }
 
-export function sendCancellationReviewToAdmin(adminPhone, customerPhone, rideIds) {
-  const matches = rideIds.length ? `Unconfirmed ride IDs: ${rideIds.join(", ")}.` : "No unconfirmed request matched this number.";
-  return sendSMS(adminPhone, `Customer ${customerPhone} replied DECLINE to withdraw their ride request. ${matches} Please review and cancel the correct request in the admin dashboard. No ride was cancelled automatically.`);
+export function sendCancellationReviewToAdmin(
+  adminPhone,
+  customerPhone,
+  rideIds,
+) {
+  const matches = rideIds.length
+    ? `Unconfirmed ride IDs: ${rideIds.join(", ")}.`
+    : "No unconfirmed request matched this number.";
+  return sendSMS(
+    adminPhone,
+    `Customer ${customerPhone} replied DECLINE to withdraw their ride request. ${matches} Please review and cancel the correct request in the admin dashboard. No ride was cancelled automatically.`,
+  );
 }
 
 // Send ride cancellation notice to customer
 export async function sendRideCancellationToCustomer(ride) {
   try {
-    const pickupDate = ride.pickup_date instanceof Date
-      ? ride.pickup_date
-      : new Date(`${ride.pickup_date}T00:00:00`);
+    const pickupDate =
+      ride.pickup_date instanceof Date
+        ? ride.pickup_date
+        : new Date(`${ride.pickup_date}T00:00:00`);
     const date = pickupDate.toLocaleDateString("en-US", {
-      month: "short", day: "numeric", year: "numeric",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
     });
-    const message = `Your Marte Luxury Car Service ride #${ride.id} has been cancelled.
+    const message = `Your Marte Luxury Car Service ride has been cancelled.
 Pickup: ${date} at ${formatTimeToAmPm(ride.pickup_time)}
 From: ${ride.pickup_location}
-To: ${ride.dropoff_location}
+${rideDestinationLine(ride)}
 
 For assistance, call +1 (914) 906-5308 or email info@martecarservice.com.`;
     return await sendSMS(ride.phone_number, message);
@@ -332,13 +392,8 @@ export async function sendPriceQuoteWithCardLink(
     if (!accountSid || !apiKeySid || !apiKeySecret || !twilioPhoneNumber) {
       throw new Error("Twilio is not configured to send price quotes");
     }
-    const {
-      total_cost,
-      pickup_location,
-      dropoff_location,
-      pickup_date,
-      pickup_time,
-    } = rideDetails;
+    const { total_cost, pickup_location, pickup_date, pickup_time } =
+      rideDetails;
     const formattedDate = new Date(pickup_date).toLocaleDateString("en-US", {
       weekday: "short",
       month: "short",
@@ -347,8 +402,10 @@ export async function sendPriceQuoteWithCardLink(
     });
     const formattedTime = formatTimeToAmPm(pickup_time);
 
-    const message = `The total cost for your trip is: $${total_cost}\n This excludes any processing fees, and gratuity is NOT included. To include a tip, let us know at the time of payment.
-    \n From: ${pickup_location}\nTo: ${dropoff_location}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
+    const message = `The subtotal for your trip is: $${total_cost}\n This excludes any processing fees and local taxes.
+    Gratuity is not mandatory, but always appreciated. You will have the opportunity to include a tip at the time of payment.
+
+    \n From: ${pickup_location}\n${rideDestinationLine(rideDetails)}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
     console.error(
@@ -366,7 +423,10 @@ export async function sendCardOnFileConfirmationToAdmin(
 ) {
   try {
     const { first_name, last_name, phone_number } = customerDetails;
-    const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | Customer accepted the quote and saved a card. Please log in to confirm the booking: https://marteluxurycarservice.com/admin`;
+    const service = customerDetails.hourly_duration
+      ? `${rideDestinationLine(customerDetails)} | `
+      : "";
+    const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | ${service}Customer accepted the quote and saved a card. Please log in to confirm the booking: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
     console.error(
@@ -387,10 +447,9 @@ export async function sendRideConfirmationSMS(
     const message = [
       "Your ride is confirmed",
       "",
-      `Confirmation #${confirmationCode}`,
+
       ...confirmedRideLines(rideDetails),
       "",
-      "We'll call you 30 min before arrival.",
     ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {

@@ -61,6 +61,7 @@ router.get("/card-session/:token", async (req, res, next) => {
           last_name: ride.last_name,
           pickup_location: ride.pickup_location,
           dropoff_location: ride.dropoff_location,
+          hourly_duration: ride.hourly_duration,
           pickup_date: ride.pickup_date,
           pickup_time: ride.pickup_time,
           total_cost: ride.total_cost,
