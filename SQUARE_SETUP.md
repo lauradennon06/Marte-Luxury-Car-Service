@@ -1,233 +1,85 @@
-# Square Payment Integration Setup Guide
+# Production card storage and manual invoicing
 
-> **Outdated:** this describes an earlier payment-link design. See [PAYMENT_INTEGRATION.md](PAYMENT_INTEGRATION.md) for the current card-on-file flow.
+This is a fresh launch, not a migration of Sandbox customers. Obtain separate
+approval for hosted setup, database initialization, administrator creation,
+deployment and live testing. Keep public traffic off until verification.
 
-## Overview
-This document explains how to set up Square payment integration for the Marte Luxury Car Service booking flow.
+## Configuration
 
-## Workflow Overview
+Use separate Vercel projects and production-scoped settings, never Preview or
+staging. Confirm the hostnames in Vercel; do not infer them from staging.
 
-```
-Customer Requests Ride
-       ↓
-Admin receives SMS, logs in, sets price quote
-       ↓
-API generates Square payment link
-       ↓
-Customer receives SMS with price & payment link
-       ↓
-Customer clicks link, saves card with Square
-       ↓
-Admin receives SMS notifying payment is ready
-       ↓
-Admin logs in and confirms the ride
-       ↓
-Customer receives confirmation SMS
-```
+- `APP_ENV=production`. Confirm Vercel supplies `VERCEL=1`, `NODE_ENV=production`,
+  `VERCEL_ENV=production`, `VERCEL_GIT_COMMIT_REF=main` and
+  `VERCEL_PROJECT_PRODUCTION_URL`. Independently set `PRODUCTION_PROJECT_HOST`
+  to the latter backend project hostname (no scheme).
+- `FRONTEND_URL` and `BACKEND_URL`: distinct canonical public HTTPS origins,
+  no path or trailing slash. Only the configured backend host is served.
+  Set `CORS_ORIGIN` to `FRONTEND_URL`. Build the frontend with
+  `VITE_PRODUCTION_ORIGIN` and `VITE_API` matching those two origins respectively,
+  plus the site's restricted `VITE_GOOGLE_MAPS_API_KEY`. Keep review SMS off.
+- `DATABASE_URL`: production pooler on
+  `ep-tiny-moon-bm1e3r19-pooler.c-18.us-east-1.aws.neon.tech`, port 5432,
+  database `neondb`, verified TLS. Only `sslmode` and `channel_binding` URL
+  options are accepted. Use a new production-only `JWT_SECRET` generated
+  from at least 32 random bytes. Never copy staging secrets.
+- `SQUARE_ENV=production`, `SQUARE_APPLICATION_ID` (`sq0idp-`),
+  `SQUARE_LOCATION_ID`, `SQUARE_ACCESS_TOKEN` from the same production app
+  and merchant. Confirm token status, active location, customer search/create
+  and card list/create permissions. Remove `STAGING_SQUARE_MODE` and all
+  `SQUARE_SANDBOX_*` settings. No provider secrets in frontend builds.
+- Create the backend Vercel Firewall rate limit `production-cards` (20 per IP
+  per 60 seconds, deny). Verify the trusted client IP and host headers. Missing
+  or failing limits block all three public card POSTs.
+- Set `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`,
+  `TWILIO_PHONE_NUMBER`, `TWILIO_AUTH_TOKEN`, `ADMIN_PHONE_NUMBER` and
+  `TWILIO_WEBHOOK_BASE_URL` (same as `BACKEND_URL`). Verify sender approval,
+  inbound signed POST to `/webhooks/twilio/sms`, STOP and START handling.
+  Booking texts require that booking's consent. A no-text flag or current
+  opt-out overrides it. Booking does not enroll a number globally. Real SMS can run when
+  production is configured even if card storage is disabled.
+- Follow the [database and administrator procedure](db/production-setup.md).
+  Never run reset, seed or Sandbox migrations in production.
+- Only after approval set `PRODUCTION_CARDS_ENABLED=true`. Verify the hosted
+  `/save-card` rewrite, CSP, Square production SDK and secure fragment handling
+  on mobile, then test a controlled quote with explicit consent. Verify the
+  intended merchant, profile, stored card and unpaid ride before admitting traffic.
 
-## Step 1: Get Square Sandbox Credentials
+## Operating procedure
 
-### Create a Square Developer Account
-1. Go to https://developer.squareup.com
-2. Sign up for a free developer account
-3. Verify your email
+Send quotes only through the dashboard. If delivery is uncertain check Twilio
+before acting; repeating an unchanged current quote does not resend it. Do not
+copy signed links into support logs. The seven-day customer fragment is bound
+to the ride, version and amount. The only customer APIs are JSON POSTs under
+`/payments`: `card-session`, `save-card`, `card-result`. The customer accepts
+the quote and authorizes storage separately (`production-v1`). Storage is not
+payment or final ride approval. Check the dashboard even if an admin SMS fails.
 
-### Get Your API Credentials
-1. Visit https://developer.squareup.com/apps
-2. Click on your default application (or create a new one)
-3. Go to the **Credentials** tab
-4. Under "Sandbox" section, copy:
-   - **Access Token** (you'll use this as `SQUARE_ACCESS_TOKEN`)
-   - Save the **Application ID** for reference
+For an interrupted submission, check the result first. Administrators use
+**Pending card acceptance** (`GET /payments/acceptance`, authenticated
+`POST /payments/acceptance/:id/reconcile`). Wait 90 seconds for active workers;
+explicit reconciliation states can be reviewed immediately. Close a pre-card
+attempt only after checking the customer result. A verified customer is reused
+on retry for that quote. After a possible card write, reconcile by exact
+operation reference and customer, never by phone alone. Leave ambiguous results
+locked and contact Square support; do not resubmit, reset rows or charge.
+Disabling the flag blocks new storage and recovery but preserves write locks.
+Stop traffic, retain all records and restore the verified configuration under
+approval for recovery. Never roll back to an unguarded writer.
 
-### Get Webhook Signature Key
-1. In the same app dashboard, go to **Webhooks**
-2. Create a new webhook endpoint or use existing one
-3. Copy the **Signature Key** (you'll use this as `SQUARE_WEBHOOK_SIGNATURE_KEY`)
+After approval and service, find the customer in Square Directory by booking
+name and contact details. Verify the saved customer ID and card details against
+the admin ride. Use the **ride's** invoice delivery choice and destination,
+not an assumed profile default. Respect opt-outs and no-text bookings; confirm
+an alternate channel manually if needed. Create and send the invoice manually
+in Square with gratuity optional, not automatic. Update payment status manually.
+The app does not create invoices, charge cards or synchronize payments.
 
-## Step 2: Update Environment Variables
+## Offline regression
 
-Add these lines to your `.env` file in the backend directory:
-
-```env
-# Square Payment Integration (Sandbox)
-SQUARE_ENV=sandbox
-SQUARE_ACCESS_TOKEN=sq_sb_XXXXXXXXXXXXXXXXXXXXXXX
-SQUARE_WEBHOOK_SIGNATURE_KEY=whsig_XXXXXXXXXXXXXXXXXXXXXXX
-FRONTEND_URL=http://localhost:5173
-```
-
-Replace the placeholder values with your actual credentials.
-
-## Step 3: Install Dependencies
-
-```bash
-cd back-end/backend
-npm install
-```
-
-This will install the Square SDK and update package-lock.json.
-
-## Step 4: Update Database Schema
-
-Run the database migration to add new columns for Square integration:
-
-```bash
-npm run db:reset
-```
-
-This will:
-- Create the `square_webhooks` table
-- Add columns to `rides` table:
-  - `square_customer_id` - Square's customer identifier
-  - `square_payment_token` - Square payment link ID
-  - `square_order_id` - Square order identifier
-  - `payment_link_sent_at` - Timestamp when payment link was sent
-
-## Step 5: Test the Integration
-
-### Testing Flow
-1. **Customer requests a ride** via the frontend
-2. **Admin receives SMS** with notification
-3. **Admin logs in** to admin dashboard
-4. **Admin sets price** and clicks "Send Payment Link"
-5. **Customer receives SMS** with payment link and price
-6. **Customer clicks link** and fills out payment form
-7. **In Square sandbox**, use test card:
-   - Card Number: `4111 1111 1111 1111`
-   - Expiration: Any future date
-   - CVC: Any 3 digits
-8. **Admin receives confirmation SMS** when payment is received
-9. **Admin confirms ride** in dashboard
-10. **Customer receives confirmation SMS**
-
-### Test Credentials (Sandbox Only)
-- **Test Card:** 4111 1111 1111 1111
-- **CVV:** Any 3 digits
-- **Expiration:** Any future date
-- **Postal Code:** Any 5 digits
-
-## Step 6: API Endpoints
-
-### Generate Payment Link
-```
-POST /payments/generate-link
-Headers: Authorization: Bearer [JWT_TOKEN]
-Body: {
-  "rideId": 123,
-  "totalCost": 75.50
-}
-Response: {
-  "success": true,
-  "paymentLink": "https://square.link/pay/...",
-  "rideId": 123
-}
-```
-
-### Confirm Payment Received
-```
-POST /payments/confirm-payment
-Body: {
-  "rideId": 123
-}
-Response: {
-  "success": true,
-  "message": "Payment confirmed. Admin has been notified.",
-  "rideId": 123
-}
-```
-
-## Step 7: SMS Messages in the Flow
-
-### 1. Initial Request Confirmation (to customer)
-"✅ Your ride request has been received! You'll receive a price quote shortly."
-
-### 2. Price Quote with Payment Link (to customer)
-"Your Marte Luxury Car Service quote: $75.50 | From: JFK Airport | To: Manhattan Hotel | Jan 15, 2025 at 2:00 PM | 💳 Secure your ride: [PAYMENT_LINK] | Questions? Call +1 (914) 906-5308"
-
-### 3. Payment Received (to admin)
-"✅ PAYMENT RECEIVED: John Smith | +1 (555) 123-4567 | Card on file saved successfully. Please log in to confirm the ride."
-
-### 4. Ride Confirmation (to customer)
-"✅ Your Marte Luxury Car Service ride is confirmed! Confirmation #ABC123 | Pickup: Jan 15 at 2:00 PM | From: JFK Airport | To: Manhattan Hotel | We'll call you 30 min before arrival."
-
-## Step 8: Going to Production
-
-When ready to accept real payments:
-
-1. **Get Production Credentials:**
-   - Go to Square Developer Dashboard
-   - Switch from Sandbox to Production
-   - Copy Production Access Token
-
-2. **Update .env:**
-   ```env
-   SQUARE_ENV=production
-   SQUARE_ACCESS_TOKEN=sq_XXXXXXXXXXXXXXXXXXXXXXX
-   SQUARE_WEBHOOK_SIGNATURE_KEY=whsig_XXXXXXXXXXXXXXXXXXXXXXX
-   ```
-
-3. **Update Webhook Endpoint:**
-   - Configure your production webhook URL in Square Dashboard
-   - Use your production server URL
-
-## Database Schema Changes
-
-### New columns in `rides` table:
-```sql
-square_customer_id text          -- Square customer ID
-square_payment_token text        -- Square payment link token
-square_order_id text             -- Square order ID
-payment_link_sent_at timestamp   -- When payment link was sent
-```
-
-### New `square_webhooks` table:
-```sql
-id serial PRIMARY KEY
-event_id text NOT NULL UNIQUE   -- Square event ID
-event_type text NOT NULL        -- Type of webhook event
-ride_id integer                 -- Reference to rides table
-payload jsonb                   -- Full webhook payload
-processed boolean               -- Whether webhook was processed
-created_at timestamp
-```
-
-## Troubleshooting
-
-### "SQUARE_ACCESS_TOKEN not set" error
-- Make sure your `.env` file has the Square credentials
-- Restart your server after updating `.env`
-
-### Payment link not sending
-- Verify Twilio SMS credentials are correct
-- Check that customer phone number is in valid format
-- Check server logs for SMS errors
-
-### Square webhook not firing
-- Verify webhook URL is accessible from the internet
-- Check webhook signature key is correct
-- Ensure webhook events are enabled in Square Dashboard
-
-## Security Notes
-
-1. **Never commit credentials** to version control
-2. **Use sandbox credentials** for development/testing
-3. **Use production credentials** only in production environment
-4. **Rotate credentials** regularly
-5. **Enable webhook signature verification** (already implemented)
-6. **Store payment tokens securely** (Square handles this)
-
-## Support
-
-For Square API issues:
-- https://developer.squareup.com/docs
-
-For Marte Luxury Car Service issues:
-- Contact your development team
-
-## References
-
-- [Square Web Payments SDK](https://developer.squareup.com/reference/sdks/web/payments)
-- [Square Payment Links API](https://developer.squareup.com/reference/square/payment-links-api)
-- [Square Webhooks](https://developer.squareup.com/docs/webhooks/overview)
-- [Square Sandbox Testing](https://developer.squareup.com/docs/devtools/sandbox)
+In a clean disposable source copy with installed dependencies, no env files,
+no provider credentials, and local PostgreSQL tools on PATH, omit the repository
+Vitest config (it loads `.env`). Run `TEST_LOCAL_POSTGRES=1 node_modules/.bin/vitest run api`
+and `node --test db/production-setup.check.js` as a non-root user. Both database
+checks use private disposable socket-only clusters; provider requests are mocked.
+For existing staging setup and recovery see the [README](README.md).

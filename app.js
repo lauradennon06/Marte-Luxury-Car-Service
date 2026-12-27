@@ -4,7 +4,7 @@ export default app;
 
 import usersRouter from "#api/users";
 import outboxRouter from "#api/outbox";
-import { isStaging } from "#utils/staging";
+import { isStaging, productionReady } from "#utils/staging";
 import ridesRouter from "#api/rides";
 import paymentsRouter from "#api/payments";
 import webhooksRouter from "#api/webhooks";
@@ -13,6 +13,13 @@ import handlePostgresErrors from "#middleware/handlePostgresErrors";
 import cors from "cors";
 import morgan from "morgan";
 
+if (productionReady) {
+  const host = new URL(process.env.BACKEND_URL).host;
+  app.use((req, res, next) => {
+    if (req.get("host") !== host) return res.sendStatus(403);
+    next();
+  });
+}
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? /localhost/ }));
 
 app.use(morgan(":method :status :response-time ms"));

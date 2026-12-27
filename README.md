@@ -110,12 +110,11 @@ Sandbox token at Square, stop new traffic, and review outstanding operations. Do
 not roll back to an unguarded writer with outstanding attempts. Re-enable only
 under separate approval for recovery. Do not drop the table or reset rides.
 
-011 and these Sandbox operations are staging-specific. The non-staging legacy
-card workflow does not gain Sandbox recovery guarantees. Before any live rollout,
-review the narrowed customer projections, status restriction, authorization wording,
-legacy link compatibility, retention/deletion rules, and implement separately
-approved production-safe operation storage and recovery. Never reuse Sandbox IDs,
-keys or data in production.
+011 remains staging-only. Production uses the same protected workflow but
+separate credentials, signed links and `card_acceptance` storage. The legacy
+card routes have been retired. See the [production checklist](SQUARE_SETUP.md)
+and [fresh database procedure](db/production-setup.md) before any live rollout.
+Never reuse Sandbox IDs, keys or data in production.
 
 The separate seed script requires `SEED_ADMIN_PASSWORD` at runtime and has no
 default password. Do not run it for an existing staging account.

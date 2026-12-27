@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import db from "#db/client";
 import { latestPreference } from "#db/queries/smsOptStatus";
 import { acceptsCard, matchesQuote } from "#utils/cardLink";
+import { acceptanceTable, isStaging } from "#utils/staging";
+import { sendCardOnFileConfirmationToAdmin } from "#utils/sms";
 
 export async function pendingAcceptances() {
   const { rows } = await db.query(
     `SELECT id, ride_id, quote_version, state, square_customer_id IS NULL AS needs_customer
-     FROM sandbox_card_acceptance
+     FROM ${acceptanceTable}
      WHERE state NOT IN ('completed', 'failed') ORDER BY created_at`,
   );
   return rows;
@@ -15,7 +17,7 @@ export async function pendingAcceptances() {
 export async function pendingOperation(id) {
   const { rows } = await db.query(
     `SELECT *, (state = 'reconciliation_required' OR updated_at < now() - interval '90 seconds')
-       AS recoverable FROM sandbox_card_acceptance WHERE id = $1 AND state NOT IN ('completed', 'failed')`,
+       AS recoverable FROM ${acceptanceTable} WHERE id = $1 AND state NOT IN ('completed', 'failed')`,
     [id],
   );
   return rows[0];
@@ -23,7 +25,7 @@ export async function pendingOperation(id) {
 
 export async function acceptanceResult(link) {
   const { rows } = await db.query(
-    `SELECT state FROM sandbox_card_acceptance
+    `SELECT state FROM ${acceptanceTable}
      WHERE ride_id = $1 AND quote_version = $2 AND quote_amount = $3 AND state <> 'failed'`,
     [link.rideId, link.version, link.amount],
   );
@@ -35,15 +37,15 @@ export function reserve(link) {
     const ride = await db.lockRide(client, link.rideId);
     if (!acceptsCard(ride) || !matchesQuote(link, ride) || link.exp * 1000 <= Date.now()) return null;
     const existing = await client.query(
-      `SELECT 1 FROM sandbox_card_acceptance WHERE ride_id = $1 AND quote_version = $2
+      `SELECT 1 FROM ${acceptanceTable} WHERE ride_id = $1 AND quote_version = $2
        AND state <> 'failed' LIMIT 1 FOR UPDATE`, [ride.id, link.version],
     );
     if (existing.rowCount) return null;
     const { rows } = await client.query(
-      `INSERT INTO sandbox_card_acceptance
+      `INSERT INTO ${acceptanceTable}
         (id, ride_id, quote_version, quote_amount, customer_idempotency_key, card_idempotency_key, square_customer_id)
        VALUES ($1, $2, $3, $4, $5, $6,
-         (SELECT square_customer_id FROM sandbox_card_acceptance
+         (SELECT square_customer_id FROM ${acceptanceTable}
           WHERE ride_id = $2 AND quote_version = $3 AND state = 'failed' AND square_customer_id IS NOT NULL
           ORDER BY created_at DESC LIMIT 1))
        ON CONFLICT DO NOTHING RETURNING *`,
@@ -62,7 +64,7 @@ export function advance(op, state, customerId = null) {
       state = "failed";
     }
     const { rows } = await client.query(
-      `UPDATE sandbox_card_acceptance SET state = $1, updated_at = now(),
+      `UPDATE ${acceptanceTable} SET state = $1, updated_at = now(),
          square_customer_id = COALESCE($2, square_customer_id)
        WHERE id = $3 AND ride_id = $4 AND state = $5 RETURNING *`,
       [state, customerId, op.id, op.ride_id, op.state],
@@ -71,16 +73,16 @@ export function advance(op, state, customerId = null) {
   });
 }
 
-export function finalize(op, card) {
+export async function finalize(op, card) {
   if (!op.square_customer_id || !card?.id || card.enabled !== true ||
       card.customerId !== op.square_customer_id || card.referenceId !== op.id ||
       !["card_pending", "reconciliation_required"].includes(op.state)) {
-    throw new Error("Unverified Sandbox card");
+    throw new Error("Unverified Square card");
   }
-  return db.transaction(async client => {
+  const accepted = await db.transaction(async client => {
     const ride = await db.lockRide(client, op.ride_id);
     const { rows: [current] } = await client.query(
-      "SELECT * FROM sandbox_card_acceptance WHERE id = $1 AND ride_id = $2 FOR UPDATE",
+      `SELECT * FROM ${acceptanceTable} WHERE id = $1 AND ride_id = $2 FOR UPDATE`,
       [op.id, op.ride_id],
     );
     if (!current || current.square_customer_id !== card.customerId) throw new Error("Acceptance changed");
@@ -98,9 +100,10 @@ export function finalize(op, card) {
     );
     if (result.rowCount !== 1) throw new Error("Reserved quote changed");
     await client.query(
-      `UPDATE sandbox_card_acceptance SET state = 'completed', completed_at = now(), updated_at = now()
+      `UPDATE ${acceptanceTable} SET state = 'completed', completed_at = now(), updated_at = now()
        WHERE id = $1`, [op.id],
     );
+    if (!isStaging) return ride;
     // Acceptance notices are not quote deliveries. Leave sms_messages.quote_version NULL.
     await client.query(
       `INSERT INTO sms_messages (ride_id, phone_number, direction, message_type, body, status)
@@ -116,4 +119,12 @@ export function finalize(op, card) {
       );
     }
   });
+  // Only the transaction that completed the operation may notify the administrator.
+  if (accepted && process.env.ADMIN_PHONE_NUMBER) {
+    try {
+      await sendCardOnFileConfirmationToAdmin(process.env.ADMIN_PHONE_NUMBER, accepted);
+    } catch {
+      console.error("Card stored; administrator notification failed.");
+    }
+  }
 }

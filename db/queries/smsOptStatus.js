@@ -64,21 +64,7 @@ export async function listSimulatedMessages() {
   return rows;
 }
 
-// Check if a customer is new (never received SMS opt-in message)
-export async function isNewCustomer(phoneNumber) {
-  try {
-    const result = await client.query(
-      "SELECT first_message_sent FROM sms_opt_status WHERE phone_number = $1",
-      [phoneNumber],
-    );
-    return result.rows.length === 0 || !result.rows[0].first_message_sent;
-  } catch (error) {
-    console.error("❌ Error checking if customer is new.");
-    throw error;
-  }
-}
-
-// Check if a customer has opted in to receive messages
+// Null means no phone-wide preference. Booking consent is recorded separately.
 export async function getSmsPreference(phoneNumber) {
   try {
     const result = await client.query(
@@ -86,7 +72,6 @@ export async function getSmsPreference(phoneNumber) {
       [phoneNumber],
     );
 
-    // If no record exists, customer hasn't been contacted yet, so they're not opted in yet
     return result.rows[0]?.opted_in ?? null;
   } catch (error) {
     console.error("❌ Error checking opt-in status.");
@@ -96,24 +81,6 @@ export async function getSmsPreference(phoneNumber) {
 
 export async function isOptedIn(phoneNumber) {
   return (await getSmsPreference(phoneNumber)) === true;
-}
-
-// Mark customer as having received the initial opt-in message
-export async function markOptInMessageSent(phoneNumber) {
-  try {
-    const result = await client.query(
-      `INSERT INTO sms_opt_status (phone_number, opted_in, first_message_sent)
-       VALUES ($1, true, true)
-       ON CONFLICT (phone_number)
-       DO UPDATE SET first_message_sent = true, updated_at = CURRENT_TIMESTAMP
-       RETURNING *`,
-      [phoneNumber],
-    );
-    return result.rows[0];
-  } catch (error) {
-    console.error("❌ Error marking opt-in message sent.");
-    throw error;
-  }
 }
 
 // Set opt-in status (for OPT IN / OPT OUT commands)

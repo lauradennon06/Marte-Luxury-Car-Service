@@ -1,8 +1,8 @@
 import jwt from "jsonwebtoken";
-import { isStaging, stagingOrigin } from "#utils/staging";
+import { isStaging, stagingOrigin, productionCards } from "#utils/staging";
 
 const PURPOSE = "save-card";
-const acceptancePurpose = "sandbox-save-card";
+const acceptancePurpose = isStaging ? "sandbox-save-card" : "production-save-card";
 const lifetime = 7 * 24 * 60 * 60;
 
 // Derived secret so a card link can never be used as a login token (and vice versa)
@@ -16,7 +16,7 @@ export function quoteExpired(ride) {
 }
 
 export function acceptsCard(ride) {
-  return isStaging && ride?.status === "price_pending" && ride.paid_status === "unpaid" &&
+  return (isStaging || productionCards) && ride?.status === "price_pending" && ride.paid_status === "unpaid" &&
     !ride.square_card_id && !ride.square_customer_id && ride.quote_version > 0 &&
     Number(ride.total_cost) > 0 && !quoteExpired(ride);
 }
@@ -27,11 +27,11 @@ export function customerLink(ride) {
     purpose: acceptancePurpose, rideId: ride.id, amount: Number(ride.total_cost).toFixed(2),
     version: ride.quote_version, iat: Math.floor(new Date(ride.quoted_at).getTime() / 1000),
   }, `${secret()}:${acceptancePurpose}`, { expiresIn: lifetime });
-  return `${stagingOrigin}/save-card#customer=${token}`;
+  return `${isStaging ? stagingOrigin : process.env.FRONTEND_URL}/save-card#customer=${token}`;
 }
 
 export function verifyCustomerLink(token) {
-  if (!isStaging || typeof token !== "string") return null;
+  if ((!isStaging && !productionCards) || typeof token !== "string") return null;
   try {
     const link = jwt.verify(token, `${secret()}:${acceptancePurpose}`, { algorithms: ["HS256"] });
     if (link.purpose !== acceptancePurpose || !Number.isSafeInteger(link.rideId) ||
@@ -71,7 +71,6 @@ export function matchesQuote(link, ride) {
 
 export function buildCardLinkUrl(token) {
   // A fragment never reaches Vercel's request URL or access logs.
-  if (isStaging) return `${stagingOrigin}/save-card#${token}`;
-  if (!process.env.FRONTEND_URL) throw new Error("Missing frontend origin.");
-  return `${process.env.FRONTEND_URL}/save-card/${token}`;
+  if (!isStaging) throw new Error("Administrator preview is staging only.");
+  return `${stagingOrigin}/save-card#${token}`;
 }

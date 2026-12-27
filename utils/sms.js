@@ -1,40 +1,14 @@
-import { isStaging, stagingOrigin } from "#utils/staging";
-import {
-  isNewCustomer,
-  markOptInMessageSent,
-  setOptInStatus,
-  logSMSMessage,
-} from "#db/queries/smsOptStatus";
+import { isStaging, productionReady, stagingOrigin } from "#utils/staging";
+import { getSmsPreference, logSMSMessage } from "#db/queries/smsOptStatus";
+import { formatPhoneNumber } from "#utils/phone";
 
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
-const website = isStaging ? stagingOrigin : "https://marteluxurycarservice.com";
+const website = isStaging ? stagingOrigin : process.env.FRONTEND_URL?.replace(/\/+$/, "");
 const apiKeySid = process.env.TWILIO_API_KEY_SID;
 const apiKeySecret = process.env.TWILIO_API_KEY_SECRET;
 const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
 const twilioConfigured =
   accountSid && apiKeySid && apiKeySecret && twilioPhoneNumber;
-
-// Format phone number to E.164 format required by Twilio
-function formatPhoneNumber(phoneNumber) {
-  if (!phoneNumber) return "";
-
-  // Remove all non-digit characters except + at the beginning
-  let cleaned = phoneNumber.replace(/\D/g, "");
-
-  // If the number doesn't start with +1, add it (assuming US numbers)
-  if (!cleaned.startsWith("1")) {
-    cleaned = "1" + cleaned;
-  }
-
-  // If it's already 11 digits and starts with 1, use as-is
-  // If it's 10 digits, prepend 1
-  if (cleaned.length === 10) {
-    cleaned = "1" + cleaned;
-  }
-
-  // Return in E.164 format
-  return `+${cleaned}`;
-}
 
 // Format time from "HH:MM:SS" or "HH:MM" to "h:mm AM/PM"
 function formatTimeToAmPm(timeString) {
@@ -59,15 +33,18 @@ function getAuthHeader() {
   return `Basic ${encoded}`;
 }
 
+function requireProductionSMS() {
+  if (isStaging || !productionReady) throw new Error("SMS delivery disabled outside verified production.");
+}
+
 // Send SMS via Twilio REST API
 async function sendSMS(toNumber, message) {
-  if (isStaging) throw new Error("SMS delivery disabled in staging.");
+  requireProductionSMS();
   // Format the phone number to E.164 format
   const formattedNumber = formatPhoneNumber(toNumber);
 
   if (!twilioConfigured) {
-    console.log("SMS credentials not configured; delivery skipped.");
-    return true;
+    throw new Error("Twilio is not configured.");
   }
 
   try {
@@ -87,28 +64,10 @@ async function sendSMS(toNumber, message) {
       body: formData.toString(),
     });
 
-    const contentType = response.headers.get("content-type");
-    const responseText = await response.text();
-
+    // Twilio can echo the message, including a signed card link. Never propagate it.
+    await response.body?.cancel();
     if (!response.ok) {
-      throw new Error(`Twilio API error (${response.status}): ${responseText}`);
-    }
-
-    let data;
-    if (contentType && contentType.includes("application/json")) {
-      data = JSON.parse(responseText);
-    } else if (contentType && contentType.includes("application/xml")) {
-      // Extract SID from XML response
-      const sidMatch = responseText.match(/<Sid>(.*?)<\/Sid>/);
-      data = { sid: sidMatch ? sidMatch[1] : "unknown" };
-    } else {
-      // Try to parse as JSON, fall back to extracting SID from XML
-      try {
-        data = JSON.parse(responseText);
-      } catch {
-        const sidMatch = responseText.match(/<Sid>(.*?)<\/Sid>/);
-        data = { sid: sidMatch ? sidMatch[1] : "unknown" };
-      }
+      throw new Error(`Twilio API error (${response.status})`);
     }
 
     console.log("SMS sent.");
@@ -117,6 +76,14 @@ async function sendSMS(toNumber, message) {
     console.error("❌ Error sending SMS.");
     throw error;
   }
+}
+
+// Form consent applies to this booking only. A later STOP always takes precedence.
+async function sendBookingSMS(customerPhone, ride, message) {
+  requireProductionSMS();
+  if (ride.sms_disabled || !ride.sms_consent_at || customerPhone !== ride.phone_number ||
+      await getSmsPreference(ride.phone_number) === false) return false;
+  return sendSMS(ride.phone_number, message);
 }
 
 function rideDestinationLine(ride) {
@@ -178,7 +145,7 @@ export function rideApprovalMessage(rideDetails) {
 
 export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   try {
-    return await sendSMS(customerPhone, rideApprovalMessage(rideDetails));
+    return await sendBookingSMS(customerPhone, rideDetails, rideApprovalMessage(rideDetails));
   } catch (error) {
     console.error("❌ Error sending approval SMS.");
     throw error;
@@ -212,7 +179,7 @@ export async function sendDayBeforeSMS(ride, driverName, driverPhone, plateNumbe
   if (!twilioConfigured) {
     throw new Error("Twilio is not configured for day-before confirmations");
   }
-  return sendSMS(ride.phone_number, dayBeforeMessage(ride, driverName, driverPhone, plateNumber, vehicleType));
+  return sendBookingSMS(ride.phone_number, ride, dayBeforeMessage(ride, driverName, driverPhone, plateNumber, vehicleType));
 }
 
 export async function sendRideReviewSMS(customerPhone, reviewUrl) {
@@ -237,7 +204,7 @@ export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
       ? "Hourly chauffeur ride"
       : `${rideDetails.car_make} ${rideDetails.car_model}`;
     const message = `Payment reminder: ${service} - Total due: $${rideDetails.total_cost}`;
-    return await sendSMS(customerPhone, message);
+    return await sendBookingSMS(customerPhone, rideDetails, message);
   } catch (error) {
     console.error("❌ Error sending payment reminder SMS.");
     throw error;
@@ -252,7 +219,7 @@ export function rideCompletionMessage(ride) {
 
 export async function sendRideCompletionSMS(customerPhone, rideDetails) {
   try {
-    return await sendSMS(customerPhone, rideCompletionMessage(rideDetails));
+    return await sendBookingSMS(customerPhone, rideDetails, rideCompletionMessage(rideDetails));
   } catch (error) {
     console.error("❌ Error sending completion SMS.");
     throw error;
@@ -286,35 +253,19 @@ export async function sendRideConfirmationToCustomer(
   rideDetails,
 ) {
   try {
-    const isNew = await isNewCustomer(customerPhone);
-
-    if (isNew) {
-      // NEW CUSTOMER FLOW: Send opt-in message first
-      const optInMessage = `You've opted in to receive ride updates and booking confirmations from Marte Luxury Car Service. To opt out at any time, reply OPT OUT.`;
-      await sendSMS(customerPhone, optInMessage);
-      await logSMSMessage(
-        customerPhone,
-        "outbound",
-        optInMessage,
-        "opt_in_notification",
-        rideDetails.id,
-      );
-      await markOptInMessageSent(customerPhone);
-    }
-
     const acknowledgment = rideDetails.hourly_duration
       ? `Marte Luxury Car Service received your hourly chauffeur quote request for ${rideDetails.hourly_duration} hours. ${
           rideDetails.hourly_duration === "8+"
             ? "We'll contact you to confirm the exact duration and provide a quote."
             : "We'll follow up with a quote shortly."
         }`
-      : `Thank you for your ${isNew ? "request" : "ride request"} with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.`;
+      : `Thank you for your ride request with Marte Luxury Car Service. Your request has been received, and you will receive a quote for the ride shortly.`;
     const confirmationMessage = `${acknowledgment}
 
 For assistance, call 914-906-5308 or email info@martecarservice.com.
 
-To cancel this request, reply DECLINE.`;
-    await sendSMS(customerPhone, confirmationMessage);
+To cancel this request, reply DECLINE. Reply OPT OUT to stop texts.`;
+    if (!(await sendBookingSMS(customerPhone, rideDetails, confirmationMessage))) return false;
     await logSMSMessage(
       customerPhone,
       "outbound",
@@ -382,7 +333,7 @@ From: ${ride.pickup_location}
 ${rideDestinationLine(ride)}
 
 For assistance, call +1 (914) 906-5308 or email info@martecarservice.com.`;
-    return await sendSMS(ride.phone_number, message);
+    return await sendBookingSMS(ride.phone_number, ride, message);
   } catch (error) {
     console.error("❌ Error sending cancellation SMS.");
     throw error;
@@ -413,7 +364,10 @@ export async function sendPriceQuoteWithCardLink(
     Gratuity is not mandatory, but always appreciated. You will have the opportunity to include a tip at the time of payment.
 
     \n From: ${pickup_location}\n${rideDestinationLine(rideDetails)}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
-    return await sendSMS(customerPhone, message);
+    if (!(await sendBookingSMS(customerPhone, rideDetails, message))) {
+      throw new Error("Quote SMS is not permitted.");
+    }
+    return true;
   } catch (error) {
     console.error("❌ Error sending price quote with card link SMS.");
     throw error;
@@ -452,7 +406,7 @@ export async function sendRideConfirmationSMS(
       ...confirmedRideLines(rideDetails),
       "",
     ].join("\n");
-    return await sendSMS(customerPhone, message);
+    return await sendBookingSMS(customerPhone, rideDetails, message);
   } catch (error) {
     console.error("❌ Error sending ride confirmation SMS.");
     throw error;

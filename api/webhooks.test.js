@@ -2,15 +2,17 @@ import express from "express";
 import twilio from "twilio";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
+const environment = vi.hoisted(() => ({ isStaging: false, productionReady: true }));
+vi.mock("#utils/staging", () => environment);
 vi.mock("#db/queries/rides", () => ({ getUnconfirmedRideIdsByPhone: vi.fn() }));
-vi.mock("#db/queries/smsOptStatus", () => ({ logSMSMessage: vi.fn(), setOptInStatus: vi.fn() }));
+vi.mock("#db/queries/smsOptStatus", () => ({ getSmsPreference: vi.fn(), logSMSMessage: vi.fn(), setOptInStatus: vi.fn() }));
 vi.mock("#utils/sms", () => ({
   sendCancellationReviewToAdmin: vi.fn(),
   sendOptInConfirmationSMS: vi.fn(),
   sendOptOutConfirmationSMS: vi.fn(),
 }));
 
-import { logSMSMessage, setOptInStatus } from "#db/queries/smsOptStatus";
+import { getSmsPreference, logSMSMessage, setOptInStatus } from "#db/queries/smsOptStatus";
 import { sendOptOutConfirmationSMS } from "#utils/sms";
 import router from "./webhooks.js";
 
@@ -31,6 +33,7 @@ afterAll(async () => {
 });
 beforeEach(() => {
   vi.clearAllMocks();
+  environment.productionReady = true;
   vi.stubEnv("TWILIO_AUTH_TOKEN", authToken);
   vi.stubEnv("TWILIO_WEBHOOK_BASE_URL", publicOrigin);
 });
@@ -59,6 +62,39 @@ it("processes a Twilio-signed opt-out using the public HTTPS callback URL", asyn
   expect(sendOptOutConfirmationSMS).toHaveBeenCalledWith(sms.From);
   expect(logSMSMessage).toHaveBeenCalledWith(sms.From, "inbound", sms.Body, "customer_reply", null, sms.MessageSid);
   expect(info.mock.calls).toEqual([["Twilio SMS opt-out processed."]]);
+});
+
+it.each([[" STOP ", false], ["START", true]])("records carrier keyword %s without another reply", async (Body, preference) => {
+  const body = { ...sms, Body };
+  const signature = twilio.getExpectedTwilioSignature(authToken, `${publicOrigin}${smsPath}`, body);
+  expect(await (await submit(smsPath, body, signature)).text()).toBe("<Response/>");
+  expect(setOptInStatus).toHaveBeenCalledWith(sms.From, preference);
+  expect(sendOptOutConfirmationSMS).not.toHaveBeenCalled();
+});
+
+it("does not write preferences or return TwiML messages outside verified production", async () => {
+  environment.productionReady = false;
+  for (const Body of ["OPT IN", "CONFIRM"]) {
+    const body = { ...sms, Body };
+    const signature = twilio.getExpectedTwilioSignature(authToken, `${publicOrigin}${smsPath}`, body);
+    expect(await (await submit(smsPath, body, signature)).text()).toBe("<Response/>");
+  }
+  expect(logSMSMessage).not.toHaveBeenCalled();
+  expect(setOptInStatus).not.toHaveBeenCalled();
+});
+
+it("suppresses automated replies after an opt-out", async () => {
+  getSmsPreference.mockResolvedValueOnce(false);
+  const body = { ...sms, Body: "CONFIRM" };
+  const signature = twilio.getExpectedTwilioSignature(authToken, `${publicOrigin}${smsPath}`, body);
+  expect(await (await submit(smsPath, body, signature)).text()).toBe("<Response/>");
+});
+
+it("redacts a signed customer link pasted into a reply", async () => {
+  const body = { ...sms, Body: "Help https://marte.example/save-card#customer=private-link" };
+  const signature = twilio.getExpectedTwilioSignature(authToken, `${publicOrigin}${smsPath}`, body);
+  expect((await submit(smsPath, body, signature)).status).toBe(200);
+  expect(logSMSMessage).toHaveBeenCalledWith(sms.From, "inbound", "Help [card link removed]", "customer_reply", null, sms.MessageSid);
 });
 
 it("rejects SMS callbacks with missing or invalid signatures before processing", async () => {

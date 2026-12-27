@@ -43,12 +43,39 @@ const checks = {
 };
 export const sandboxCards = Object.values(checks).every(Boolean);
 
+export const productionHost = "ep-tiny-moon-bm1e3r19-pooler.c-18.us-east-1.aws.neon.tech";
+const backend = URL.parse(env.BACKEND_URL);
+const frontend = URL.parse(env.FRONTEND_URL);
+function liveOrigin(url, value) {
+  return url?.protocol === "https:" && url.origin === value &&
+    ![stagingOrigin, "https://marte-backend-staging.vercel.app"].includes(value);
+}
+
+export const productionReady = !isStaging && env.APP_ENV === "production" &&
+  env.VERCEL === "1" && env.NODE_ENV === "production" && env.VERCEL_ENV === "production" &&
+  env.VERCEL_GIT_COMMIT_REF === "main" &&
+  Boolean(env.PRODUCTION_PROJECT_HOST) && env.VERCEL_PROJECT_PRODUCTION_URL === env.PRODUCTION_PROJECT_HOST &&
+  liveOrigin(backend, env.BACKEND_URL) && liveOrigin(frontend, env.FRONTEND_URL) &&
+  env.FRONTEND_URL !== env.BACKEND_URL && env.CORS_ORIGIN === env.FRONTEND_URL &&
+  database?.hostname === productionHost && checks.databaseName && databaseChecks.databaseProtocol &&
+  databaseChecks.databasePort && databaseChecks.databaseOptions &&
+  !env.PGOPTIONS && env.NODE_TLS_REJECT_UNAUTHORIZED !== "0" &&
+  (env.JWT_SECRET?.trim().length ?? 0) >= 32 && !env.STAGING_SQUARE_MODE &&
+  !env.SQUARE_SANDBOX_APPLICATION_ID && !env.SQUARE_SANDBOX_LOCATION_ID && !env.SQUARE_SANDBOX_ACCESS_TOKEN;
+
+export const productionCards = productionReady && env.PRODUCTION_CARDS_ENABLED === "true" &&
+  env.SQUARE_ENV === "production" && /^sq0idp-[\w-]+$/.test(env.SQUARE_APPLICATION_ID ?? "") &&
+  /^[A-Z0-9]+$/.test(env.SQUARE_LOCATION_ID ?? "") && /^\S+$/.test(env.SQUARE_ACCESS_TOKEN ?? "");
+export const cardsEnabled = sandboxCards || productionCards;
+export const acceptanceTable = isStaging ? "sandbox_card_acceptance" : "card_acceptance";
+
 if (isStaging) {
   const diagnostics = { ...checks, VERCEL_present: Boolean(env.VERCEL), ...vercelChecks, sandboxCards };
   console.info("[staging] Square Sandbox activation", Object.fromEntries(
     Object.entries(diagnostics).map(([name, passed]) => [name, passed ? "PASS" : "FAIL"]),
   ));
-  if (!Object.values(databaseChecks).every(Boolean)) {
+  if (!Object.values(databaseChecks).every(Boolean) || env.APP_ENV === "production" ||
+      env.PRODUCTION_CARDS_ENABLED === "true") {
     throw new Error("Expected the pooled Neon staging database. Startup cancelled.");
   }
 }

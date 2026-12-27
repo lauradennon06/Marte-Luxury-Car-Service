@@ -1,9 +1,10 @@
 import { Router } from "express";
 import twilio from "twilio";
-import { isStaging } from "#utils/staging";
+import { isStaging, productionReady } from "#utils/staging";
 import { getUnconfirmedRideIdsByPhone } from "#db/queries/rides";
 import { sendCancellationReviewToAdmin } from "#utils/sms";
 import {
+  getSmsPreference,
   setOptInStatus,
   logSMSMessage,
 } from "#db/queries/smsOptStatus";
@@ -44,7 +45,7 @@ router.get("/health", (req, res) => {
 
 // POST /webhooks/twilio/sms - Receive incoming SMS from Twilio
 router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
-  if (isStaging) return res.type("application/xml").send("<Response/>");
+  if (isStaging || !productionReady) return res.type("application/xml").send("<Response/>");
   try {
     const { MessageSid, From, Body } = req.body;
     if (!MessageSid || !From || typeof Body !== "string") {
@@ -55,8 +56,19 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
     // Parse customer response
     const response = Body.trim().toUpperCase();
 
-    // Log the inbound message
-    await logSMSMessage(From, "inbound", Body, "customer_reply", null, MessageSid);
+    // A customer may paste the original quote link into a reply.
+    const safeBody = Body.replace(/https?:\/\/\S+\/save-card[#/?]\S+/gi, "[card link removed]");
+    await logSMSMessage(From, "inbound", safeBody, "customer_reply", null, MessageSid);
+
+    // Twilio sends its own confirmation for carrier-managed keywords.
+    if (req.body.OptOutType === "STOP" || ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"].includes(response)) {
+      await setOptInStatus(From, false);
+      return res.type("application/xml").send("<Response/>");
+    }
+    if (req.body.OptOutType === "START" || response === "START" || response === "UNSTOP") {
+      await setOptInStatus(From, true);
+      return res.type("application/xml").send("<Response/>");
+    }
 
     // Handle OPT OUT
     if (response === "OPT OUT") {
@@ -73,6 +85,8 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
       console.info("Twilio SMS opt-in processed.");
       return res.type("application/xml").send("<Response/>");
     }
+
+    if (await getSmsPreference(From) === false) return res.type("application/xml").send("<Response/>");
 
     // Handle DECLINE (booking cancellation)
     if (response === "DECLINE") {
@@ -104,9 +118,6 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
     if (response === "CONFIRM") {
       replyText =
         "To accept your quote, please open the secure link in your quote text to save your card on file. Never text your card details.";
-    } else if (response === "STOP") {
-      // STOP is handled by Twilio automatically, but we still acknowledge it
-      replyText = "You will no longer receive messages from Marte Luxury Car Service.";
     }
 
     // Respond to Twilio with TwiML
@@ -125,6 +136,7 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
 
 // POST /webhooks/twilio/call - Receive incoming calls from Twilio (optional)
 router.post("/twilio/call", verifyTwilioRequest, (req, res) => {
+  if (isStaging || !productionReady) return res.type("application/xml").send("<Response/>");
   const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say>Thank you for calling Marte Luxury Car Service. Please hold while we connect you.</Say>
