@@ -1,6 +1,21 @@
 import client from "#db/client";
 import { latestPreference } from "#db/queries/smsOptStatus";
-import { rideApprovalMessage } from "#utils/sms";
+import { rideApprovalMessage, rideCompletionMessage } from "#utils/sms";
+import { sandboxCards } from "#utils/staging";
+
+// Use the same eligibility rule for the dashboard and the conditional update.
+// Non-Sandbox databases need not have the staging acceptance table.
+function canComplete(table) {
+  const pickup = `(${table}.pickup_date + ${table}.pickup_time) AT TIME ZONE 'America/New_York'`;
+  const early = sandboxCards ? ` OR (
+    ${table}.square_card_id IS NOT NULL AND EXISTS (
+      SELECT 1 FROM sandbox_card_acceptance a
+      WHERE a.ride_id = ${table}.id AND a.state = 'completed'
+        AND a.square_customer_id = ${table}.square_customer_id
+        AND a.quote_version = ${table}.quote_version AND a.quote_amount = ${table}.total_cost
+    ))` : "";
+  return `${table}.status = 'approved' AND (${pickup} <= CURRENT_TIMESTAMP${early})`;
+}
 
 // Create a new ride request
 export async function createRide(userId, rideData, quote = null) {
@@ -112,7 +127,7 @@ export async function getUnconfirmedRideIdsByPhone(phoneNumber) {
 
 // Get all rides (admin view)
 export async function getAllRides(filters = {}) {
-  let query = `SELECT r.*, u.username, u.company_name
+  let query = `SELECT r.*, u.username, u.company_name, ${canComplete("r")} AS can_complete
                FROM rides r
                LEFT JOIN users u ON r.user_id = u.id
                WHERE 1=1`;
@@ -147,13 +162,15 @@ export async function getAllRides(filters = {}) {
   return result.rows;
 }
 
-async function simulateBookingConfirmation(tx, ride) {
+async function simulateStatusMessage(tx, ride) {
   if (ride.sms_disabled || !ride.sms_consent_at) return;
+  const completed = ride.status === "completed";
   await tx.query(
     `INSERT INTO sms_messages (ride_id, phone_number, direction, message_type, body, status)
-     SELECT $1, $2, 'outbound', 'booking_confirmed', $3, 'simulated'
+     SELECT $1, $2, 'outbound', $3, $4, 'simulated'
      WHERE (${latestPreference("$2")}) IS NOT FALSE`,
-    [ride.id, ride.phone_number, rideApprovalMessage(ride)],
+    [ride.id, ride.phone_number, completed ? "ride_completed" : "booking_confirmed",
+      completed ? rideCompletionMessage(ride) : rideApprovalMessage(ride)],
   );
 }
 
@@ -175,10 +192,10 @@ export async function updateRideStatus(rideId, status) {
   const result = await client.mutateRide(rideId,
     `UPDATE rides 
      SET status = $1, updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2
-     RETURNING *`,
+     WHERE id = $2 ${status === "completed" ? `AND ${canComplete("rides")}` : ""}
+     RETURNING *, ${canComplete("rides")} AS can_complete`,
     [status, rideId],
-    { onStatusChange: status === "approved" ? simulateBookingConfirmation : undefined },
+    { onStatusChange: ["approved", "completed"].includes(status) ? simulateStatusMessage : undefined },
   );
 
   return result.rows[0];
@@ -326,7 +343,7 @@ export async function updateRideAdmin(rideId, updates) {
          hourly_duration = CASE WHEN hourly_duration IS NOT NULL THEN COALESCE($17, hourly_duration) END,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $11
-     RETURNING *`,
+     RETURNING *, ${canComplete("rides")} AS can_complete`,
     [
       first_name,
       last_name,

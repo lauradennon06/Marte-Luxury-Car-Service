@@ -39,6 +39,14 @@ bookings, missing booking consent and SMS opt-outs suppress the message only.
 For approved rides, the staging day-before form applies the same SMS eligibility
 rules and records `day_before_confirmation` in the outbox without contacting Twilio.
 
+Only administrators can complete an approved ride. The database checks pickup
+time in America/New_York on the status update. Early completion requires enabled
+staging Sandbox mode, a saved card and a completed acceptance matching the ride,
+customer, quote version and amount. Eligible staging notifications are recorded
+as `ride_completed` in the same transaction. Completion does not change payment
+status, charge a card or issue an invoice. Use the Square customer ID in the
+admin ride details to match the customer when invoicing manually in Square.
+
 For a future authorized test only, use the backend staging project's environment
 tracking `staging`, not a live project. Require `APP_ENV=staging`, `SQUARE_ENV=sandbox`,
 `STAGING_SQUARE_MODE=sandbox_cards`, `SQUARE_SANDBOX_APPLICATION_ID`,

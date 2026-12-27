@@ -424,6 +424,9 @@ router.patch(
 
       // Update the ride status
       const updatedRide = await updateRideStatus(rideId, status);
+      if (!updatedRide) {
+        return res.status(409).json({ error: "Ride changed or not eligible. Only approved rides at or after pickup, or verified Sandbox tests, can be completed." });
+      }
       if (updatedRide.sms_disabled) return res.json({ success: true, data: updatedRide });
 
       // Send SMS based on status change
@@ -434,9 +437,11 @@ router.patch(
           console.error("SMS failed but ride was updated.");
           // Don't fail the request if SMS fails, but log it
         }
-      } else if (status === "completed") {
+      } else if (status === "completed" && !isStaging && updatedRide.sms_consent_at) {
         try {
-          await sendRideCompletionSMS(rideDetails.phone_number, rideDetails);
+          if (await isOptedIn(updatedRide.phone_number)) {
+            await sendRideCompletionSMS(updatedRide.phone_number, updatedRide);
+          }
         } catch (smsErr) {
           console.error("SMS failed but ride was updated.");
         }

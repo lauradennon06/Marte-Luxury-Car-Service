@@ -73,10 +73,11 @@ async function mutateRide(id, sql, values, { deleting = false, onStatusChange } 
         after.quote_version > 0 && !before.square_card_id &&
         (before.status !== after.status || before.paid_status !== after.paid_status ||
          bookingFields.some(key => String(before[key]) !== String(after[key])))) {
-      return client.query(
+      const invalidated = await client.query(
         `UPDATE rides SET quote_version = quote_version + 1, quoted_at = NULL,
            payment_link_sent_at = NULL WHERE id = $1 RETURNING *`, [id],
       );
+      Object.assign(after, invalidated.rows[0]);
     }
     return result;
   });

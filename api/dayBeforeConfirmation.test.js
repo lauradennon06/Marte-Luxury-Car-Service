@@ -305,6 +305,24 @@ it.each([
   },
 );
 
+it("sends a live-mode completion text only after a successful transition and current consent", async () => {
+  const finish = () => submit({ status: "completed" }, "admin", "/42/status", "PATCH");
+  const completed = { ...ride, status: "completed", sms_consent_at: new Date() };
+  updateRideStatus.mockResolvedValueOnce(undefined);
+  expect((await finish()).status).toBe(409);
+  updateRideStatus.mockResolvedValueOnce({ ...completed, sms_consent_at: null });
+  expect((await finish()).status).toBe(200);
+  updateRideStatus.mockResolvedValue(completed);
+  isOptedIn.mockResolvedValueOnce(false);
+  expect((await finish()).status).toBe(200);
+  expect(provider).not.toHaveBeenCalled();
+  expect((await finish()).status).toBe(200);
+  expect(provider).toHaveBeenCalledTimes(1);
+  const body = new URLSearchParams(provider.mock.calls[0][1].body).get("Body");
+  expect(body).toContain("Your chauffeur ride is complete");
+  expect(body).not.toMatch(/undefined|ready to pick up/);
+});
+
 it("keeps ride numbers out of customer cancellation, hourly payment and completion texts", async () => {
   const { sendRideCancellationToCustomer, sendPaymentReminderSMS, sendRideCompletionSMS } = await vi.importActual("#utils/sms");
   const hourly = { ...ride, hourly_duration: "3", dropoff_location: null };

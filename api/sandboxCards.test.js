@@ -47,6 +47,11 @@ async function checkout() {
     async query(sql, args = []) {
       if (/^(BEGIN|COMMIT)/.test(sql)) return rows();
       if (/FROM rides/.test(sql)) return rows({ ...ride });
+      if (/UPDATE rides\s+SET status =/.test(sql)) {
+        if (args[0] === "completed" && ride.status !== "approved") return rows();
+        ride.status = args[0];
+        return rows({ ...ride });
+      }
       if (/SELECT 1 FROM sms_messages/.test(sql)) return rows({ present: true });
       if (/SELECT opted_in/.test(sql) && !sql.includes("INSERT")) return rows({ opted_in: !optedOut });
       if (sql.startsWith("SELECT") && sql.includes("FROM sandbox_card_acceptance")) {
@@ -69,20 +74,17 @@ async function checkout() {
         }
         return rows({ ...op });
       }
-      if (/UPDATE rides\s+SET status =/.test(sql)) {
-        ride.status = args[0];
-        return rows({ ...ride });
-      }
       if (sql.includes("UPDATE rides SET square_customer_id")) {
         if (ride.quote_version !== args[6] || ride.total_cost !== args[7]) return rows();
         Object.assign(ride, { status: "customer_confirmed", square_customer_id: args[0], square_card_id: args[1] });
         return rows(ride);
       }
       if (sql.includes("INSERT INTO sms_messages")) {
-        if (failNotice && /quote_accepted|booking_confirmed/.test(sql)) throw Error("mock rollback");
+        const statusMessage = ["booking_confirmed", "ride_completed"].includes(args[2]);
+        if (failNotice && (sql.includes("quote_accepted") || statusMessage)) throw Error("mock rollback");
         if (optedOut && sql.includes("SELECT opted_in")) return rows();
-        if (sql.includes("'booking_confirmed'")) {
-          messages.push({ type: "booking_confirmed", rideId: args[0], recipient: args[1], body: args[2] });
+        if (statusMessage) {
+          messages.push({ type: args[2], rideId: args[0], recipient: args[1], body: args[3] });
         } else messages.push(args.at(-1));
         return rows();
       }
@@ -265,6 +267,36 @@ it("confirms once, stays unpaid, hides references and returns a read-only interr
 });
 
 const approve = () => send("/rides/2/status", { status: "approved" }, "admin", "PATCH");
+const complete = (role = "admin") => send("/rides/2/status", { status: "completed" }, role, "PATCH");
+
+it("completes once after approval, preserves manual billing details and simulates only one notice", async () => {
+  await start();
+  expect((await complete("")).status).toBe(401);
+  expect((await complete("user")).status).toBe(403);
+  expect((await send(save, submit())).status).toBe(200);
+  expect((await complete()).status).toBe(409);
+  expect((await approve()).status).toBe(200);
+  const results = await Promise.all([complete(), complete()]);
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  expect((await complete()).status).toBe(409);
+  expect(ride).toMatchObject({ status: "completed", paid_status: "unpaid", total_cost: "175.00",
+    square_customer_id: "customer", square_card_id: "stored" });
+  expect(messages.filter(m => m.type === "ride_completed")).toEqual([expect.objectContaining({
+    recipient: ride.phone_number, body: "Your chauffeur ride is complete. Thank you for choosing Marte Luxury Car Service!",
+  })]);
+  expect(square.cardsApi.createCard).toHaveBeenCalledTimes(1);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it("rolls back completion when the simulation fails", async () => {
+  await start();
+  ride.status = "approved";
+  ride.square_card_id = "stored";
+  failNotice = true;
+  expect((await complete()).status).toBe(500);
+  expect(ride.status).toBe("approved");
+  expect(messages).toHaveLength(0);
+});
 
 it("simulates one booking confirmation for concurrent and repeated approvals without sending SMS", async () => {
   await start();
@@ -283,7 +315,7 @@ it("simulates one booking confirmation for concurrent and repeated approvals wit
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
-it.each(["missing consent", "opted out", "no texts"])("approves silently for %s", async preference => {
+it.each(["missing consent", "opted out", "no texts"])("approves and completes silently for %s", async preference => {
   await start();
   ride.status = "customer_confirmed";
   ride.square_card_id = "stored";
@@ -292,6 +324,8 @@ it.each(["missing consent", "opted out", "no texts"])("approves silently for %s"
   if (preference === "no texts") ride.sms_disabled = true;
   expect((await approve()).status).toBe(200);
   expect(ride.status).toBe("approved");
+  expect((await complete()).status).toBe(200);
+  expect(ride.status).toBe("completed");
   expect(messages).toHaveLength(0);
 });
 

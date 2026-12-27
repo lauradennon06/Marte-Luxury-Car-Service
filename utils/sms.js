@@ -244,12 +244,15 @@ export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
   }
 }
 
+export function rideCompletionMessage(ride) {
+  return ride.hourly_duration
+    ? "Your hourly chauffeur ride is complete. Thank you for choosing Marte!"
+    : "Your chauffeur ride is complete. Thank you for choosing Marte Luxury Car Service!";
+}
+
 export async function sendRideCompletionSMS(customerPhone, rideDetails) {
   try {
-    const message = rideDetails.hourly_duration
-      ? "Your hourly chauffeur ride is complete. Thank you for choosing Marte!"
-      : `Completed! Your ${rideDetails.car_make} ${rideDetails.car_model} is ready to pick up. Thank you for choosing Marte!`;
-    return await sendSMS(customerPhone, message);
+    return await sendSMS(customerPhone, rideCompletionMessage(rideDetails));
   } catch (error) {
     console.error("❌ Error sending completion SMS.");
     throw error;
