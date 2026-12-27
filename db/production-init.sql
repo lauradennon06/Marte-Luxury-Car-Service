@@ -81,6 +81,8 @@ CREATE TABLE public.rides (
   sms_consent_at timestamptz,
   quote_version integer NOT NULL DEFAULT 0,
   quoted_at timestamptz,
+  submission_id uuid UNIQUE,
+  submission_hash text,
   CONSTRAINT rides_service_details_check CHECK (
     (hourly_duration IS NULL AND dropoff_location IS NOT NULL)
     OR (hourly_duration IS NOT NULL AND hourly_duration IN ('3', '4', '5', '6', '7', '8+')
@@ -91,10 +93,6 @@ CREATE TABLE public.rides (
     OR (service_type = 'hourly' AND hourly_duration IS NOT NULL)
   )
 );
-
-CREATE UNIQUE INDEX rides_one_unconfirmed_per_phone
-ON public.rides (regexp_replace(regexp_replace(phone_number, '[^0-9]', '', 'g'), '^1([0-9]{10})$', '\1'))
-WHERE status IN ('pending', 'price_pending', 'customer_confirmed');
 
 CREATE TABLE public.sms_opt_status (
   id serial PRIMARY KEY,

@@ -45,7 +45,8 @@ shell commands, environment files or logs.
 
    Expect exactly `card_acceptance`, `rides`, `sms_messages`, `sms_opt_status`,
    `users`, default `'production-v1'::text` and zero users. This is the final
-   schema through 010 plus the production equivalent of 011; no seed data.
+   schema through 012 with the production equivalent of 011; no seed data.
+   Do not run 012 again after initialization.
 4. With separate first-admin approval, run
    `node db/create-production-admin.js --create-admin`. All input is hidden.
    Confirm the branch and direct URL again. Enter a unique username (3–64

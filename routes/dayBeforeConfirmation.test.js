@@ -1,4 +1,5 @@
 import express from "express";
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const environment = vi.hoisted(() => ({ isStaging: false, productionReady: true, productionCards: true }));
@@ -57,6 +58,7 @@ beforeEach(() => {
   isOptedIn.mockResolvedValue(true);
 });
 function submit(body, role = "admin", path = "/42/day-before-confirmation", method = "POST") {
+  if (path === "/" || path === "/schedule") body = { submission_id: randomUUID(), ...body };
   return request(`http://127.0.0.1:${server.address().port}${path}`, {
     method, headers: { "Content-Type": "application/json", "test-role": role },
     body: JSON.stringify(body),
@@ -65,9 +67,9 @@ function submit(body, role = "admin", path = "/42/day-before-confirmation", meth
 
 it("links declined quote notifications to the configured administrator dashboard", async () => {
   const { sendCancellationReviewToAdmin } = await import("#utils/sms");
-  await sendCancellationReviewToAdmin("+12025550102", ride.phone_number, [ride.id]);
+  await sendCancellationReviewToAdmin("+12025550102", ride.phone_number, ride.id);
   const message = new URLSearchParams(provider.mock.calls[0][1].body).get("Body");
-  expect(message).toContain("Unconfirmed ride IDs: 42.");
+  expect(message).toContain("DECLINE for ride #42.");
   expect(message).toMatch(/https:\/\/marte\.example\/admin$/);
 });
 
@@ -267,7 +269,7 @@ it("texts one hourly acknowledgment without confirming the booking or automatica
   expect(customer).not.toContain("opted in");
   expect(customer).toContain("hourly chauffeur quote request for 8+ hours");
   expect(customer).toContain("confirm the exact duration");
-  expect(logSMSMessage).toHaveBeenLastCalledWith(hourly.phone_number, "outbound", customer, "ride_confirmation", hourly.id);
+  expect(logSMSMessage).toHaveBeenCalledWith(hourly.phone_number, "outbound", customer, "ride_confirmation", hourly.id);
   expect(admin).toContain("NEW HOURLY QUOTE REQUEST");
   expect(admin).toContain("https://marte.example/admin");
   expect(admin).toContain("Station (Hourly chauffeur: 8+ hours requested)");

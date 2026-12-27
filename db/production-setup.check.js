@@ -72,7 +72,17 @@ test("fresh schema and admin bootstrap on a private socket-only cluster", async 
   const reference = await connect("reference");
   const source = readFileSync(new URL("./schema.sql", import.meta.url), "utf8")
     .replace(/^\\ir (.+)$/gm, (_, file) => readFileSync(new URL(file, import.meta.url), "utf8"));
-  await reference.query(source);
+  const migration = readFileSync(new URL("./migrations/012_independent_ride_requests.sql", import.meta.url), "utf8");
+  assert.ok(source.includes(migration));
+  await reference.query(source.replace(migration, ""));
+  const insertRide = `INSERT INTO rides (first_name, last_name, phone_number, pickup_location,
+    dropoff_location, pickup_date, pickup_time, num_passengers)
+    VALUES ('Test', 'Rider', $1, 'Station', 'Airport', '2099-12-01', '10:00', 1) RETURNING id`;
+  const existing = await reference.query(insertRide, ["2025550101"]);
+  await assert.rejects(reference.query(insertRide, ["+12025550101"]), { code: "23505" });
+  await reference.query(migration);
+  await reference.query(insertRide, ["+12025550101"]);
+  assert.deepEqual((await reference.query("SELECT id FROM rides WHERE phone_number = '2025550101'")).rows, existing.rows);
   const catalog = `
     SELECT table_name AS relation, column_name AS item,
       concat_ws(':', ordinal_position, data_type, character_maximum_length,

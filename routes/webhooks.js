@@ -58,7 +58,14 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
 
     // A customer may paste the original quote link into a reply.
     const safeBody = Body.replace(/https?:\/\/\S+\/save-card[#/?]\S+/gi, "[card link removed]");
-    await logSMSMessage(From, "inbound", safeBody, "customer_reply", null, MessageSid);
+    const decline = !req.body.OptOutType && response.match(/^DECLINE(?:\s+#?([1-9]\d{0,9}))?$/);
+    let rideId = null;
+    if (decline) {
+      const eligible = await getUnconfirmedRideIdsByPhone(From);
+      const requested = decline[1] ? Number(decline[1]) : eligible.length === 1 ? eligible[0] : null;
+      if (eligible.includes(requested)) rideId = requested;
+    }
+    await logSMSMessage(From, "inbound", safeBody, "customer_reply", rideId, MessageSid);
 
     // Twilio sends its own confirmation for carrier-managed keywords.
     if (req.body.OptOutType === "STOP" || ["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE", "OPTOUT"].includes(response)) {
@@ -89,16 +96,20 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
     if (await getSmsPreference(From) === false) return res.type("application/xml").send("<Response/>");
 
     // Handle DECLINE (booking cancellation)
-    if (response === "DECLINE") {
+    if (decline) {
+      if (!rideId) {
+        return res.type("application/xml").send(
+          "<Response><Message>No ride was cancelled. Reply DECLINE followed by the ride number from your message, or call 914-906-5308.</Message></Response>",
+        );
+      }
       const adminPhoneNumber = process.env.ADMIN_PHONE_NUMBER;
       if (!adminPhoneNumber) {
         console.error("ADMIN_PHONE_NUMBER is required for cancellation notifications.");
         return res.status(503).send("Cancellation notification is not configured");
       }
-      const matchingIds = await getUnconfirmedRideIdsByPhone(From);
-      await sendCancellationReviewToAdmin(adminPhoneNumber, From, matchingIds);
-      
-      const declineMessage = `Your request has been declined. If you have any questions, please contact us at 914-906-5308 or info@martecarservice.com.`;
+      await sendCancellationReviewToAdmin(adminPhoneNumber, From, rideId);
+
+      const declineMessage = `Your request to decline ride #${rideId} was sent for review. For assistance, call 914-906-5308.`;
       
       // Send decline confirmation using TwiML
       const twiml = `<?xml version="1.0" encoding="UTF-8"?>

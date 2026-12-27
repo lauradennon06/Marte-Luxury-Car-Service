@@ -101,13 +101,17 @@ function send(path, body, auth = false, method = body ? "POST" : "GET") {
 
 async function quote(phone, invoice = {}) {
   const created = await send("/rides", {
+    submission_id: randomUUID(),
     first_name: "Test", last_name: "Rider", phone_number: phone, pickup_date: "2099-10-01",
     pickup_time: "10:30", pickup_location: "Station", dropoff_location: "Airport",
     num_passengers: 1, sms_consent: true, invoice_delivery: "text", ...invoice,
   });
   expect(created.status).toBe(201);
-  const id = created.body.data.id;
-  const result = await send(`/rides/${id}/send-price`, { total_cost: "125.00", quote_version: 0 }, true, "PATCH");
+  return quoteRide(created.body.data.id, "125.00");
+}
+
+async function quoteRide(id, amount) {
+  const result = await send(`/rides/${id}/send-price`, { total_cost: amount, quote_version: 0 }, true, "PATCH");
   expect(result.body.delivery).toBe("accepted");
   const message = new URLSearchParams(sms.mock.calls.at(-1)[1].body).get("Body");
   const token = message.split(`${origin}/save-card#customer=`)[1]?.split(/\s/)[0];
@@ -205,5 +209,73 @@ describe.runIf(process.env.TEST_LOCAL_POSTGRES === "1")("production checkout on 
     expect((await db.query("SELECT invoice_delivery FROM rides WHERE id=$1", [id])).rows[0].invoice_delivery).toBe("text");
     expect(square.customersApi.createCustomer.mock.calls.filter(([p]) => p.phoneNumber === "+12025550103")).toHaveLength(1);
     expect(square.cardsApi.createCard.mock.calls.filter(([p]) => p.card.referenceId === second.id)).toHaveLength(1);
+  });
+
+  it("sends a scheduled quote only once when the administrator retries", async () => {
+    const body = {
+      submission_id: randomUUID(), first_name: "Test", last_name: "Rider", phone_number: "2025550105",
+      pickup_date: "2099-10-01", pickup_time: "11:00", pickup_location: "Station", dropoff_location: "Airport",
+      num_passengers: 1, sms_consent: true, total_cost: "120.00",
+    };
+    const before = sms.mock.calls.length;
+    const schedule = () => send("/rides/schedule", body, true);
+    const [a, b] = await Promise.all([schedule(), schedule()]);
+    expect([a.status, b.status].sort()).toEqual([200, 201]);
+    expect(a.body.data.id).toBe(b.body.data.id);
+    expect(sms).toHaveBeenCalledTimes(before + 1);
+    const text = new URLSearchParams(sms.mock.calls.at(-1)[1].body).get("Body");
+    expect(text.includes(`reply DECLINE ${a.body.data.id}`)).toBe(true);
+  });
+
+  it("deduplicates concurrent retries but independently quotes and accepts identical bookings", async () => {
+    const booking = {
+      first_name: "Same", last_name: "Rider", phone_number: "2025550104", email: "same@example.invalid",
+      pickup_date: "2099-10-01", pickup_time: "12:00", pickup_location: "Station", dropoff_location: "Airport",
+      num_passengers: 1, sms_consent: true, invoice_delivery: "text",
+    };
+    expect((await send("/rides", booking)).status).toBe(400);
+    const first = { ...booking, submission_id: randomUUID() };
+    const another = () => send("/rides", { ...booking, submission_id: randomUUID() });
+    const before = sms.mock.calls.length;
+    const [a, retry, b] = await Promise.all([send("/rides", first), send("/rides", first), another()]);
+    expect([a.status, retry.status].sort()).toEqual([200, 201]);
+    expect(b.status).toBe(201);
+    const id = a.body.data.id;
+    const other = b.body.data.id;
+    expect(retry.body.data.id).toBe(id);
+    expect(other).not.toBe(id);
+    expect((await send("/rides", { ...first, pickup_time: "13:00" })).status).toBe(409);
+    expect(sms).toHaveBeenCalledTimes(before + 4);
+    const left = await quoteRide(id, "130.00");
+    const right = await quoteRide(other, "145.00");
+    expect(left.payload.token === right.payload.token).toBe(false);
+    expect((await another()).status).toBe(201);
+    const { getUnconfirmedRideIdsByPhone } = await import("#db/queries/rides");
+    const phone = "+12025550104";
+    expect(await getUnconfirmedRideIdsByPhone(phone)).toEqual(expect.arrayContaining([id, other]));
+    for (const [index, request] of [right, left].entries()) {
+      const customerId = `customer-${index}`;
+      square.customersApi.createCustomer.mockImplementationOnce(async ({ referenceId }) =>
+        ({ result: { customer: { id: customerId, referenceId } } }));
+      square.cardsApi.createCard.mockImplementationOnce(async ({ card }) =>
+        ({ result: { card: { ...stored(card.referenceId), customerId: card.customerId, id: `card-${index}` } } }));
+      const response = await send("/payments/save-card", request.payload);
+      expect(response.body).toEqual({ state: "completed", amount: index ? "130.00" : "145.00" });
+      if (!index) {
+        const pending = await send("/payments/card-result", { token: left.payload.token });
+        expect(pending.body.state).toBe("unconfirmed");
+        expect(await getUnconfirmedRideIdsByPhone(phone)).not.toContain(other);
+        expect((await another()).status).toBe(201);
+      }
+      const { rows } = await db.query(
+        `SELECT r.status, r.square_card_id, a.square_customer_id, a.state
+         FROM rides r JOIN card_acceptance a ON r.id = a.ride_id WHERE r.id = $1`, [request.id]);
+      expect(rows).toEqual([{ status: "customer_confirmed", square_card_id: `card-${index}`,
+        square_customer_id: customerId, state: "completed" }]);
+      const history = await db.query("SELECT message_type, body FROM sms_messages WHERE ride_id=$1", [request.id]);
+      expect(history.rows.map(row => row.message_type).sort()).toEqual(
+        ["admin_card_saved", "admin_request", "quote", "ride_confirmation"]);
+      expect(history.rows.some(row => row.body.includes("/save-card"))).toBe(false);
+    }
   });
 });

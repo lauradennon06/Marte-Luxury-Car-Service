@@ -12,6 +12,26 @@ Keep internal routers and their tests in `routes/`, not Vercel's reserved
 root `api/` directory. Express mount paths in `app.js` define the public URLs.
 `server.js` starts the local listener.
 
+### Independent ride submissions
+
+For existing staging databases through 011, separately approve and apply
+[012](db/migrations/012_independent_ride_requests.sql) once before enabling the
+updated backend. It removes only the one-unconfirmed-ride phone index and adds
+submission IDs and fingerprints. Existing rides keep their IDs and data.
+Do not rerun 002 or reset the database. Fresh production setup already includes
+the change. Coordinate the frontend release: older forms without an ID must reload.
+
+`POST /rides` and `POST /rides/schedule` require a fresh UUID v4 `submission_id`
+per booking. Retry the same body and ID after a lost response. The first insert
+returns 201; retries return 200 with `replayed: true` and no repeat notifications.
+Reusing an ID for a different booking returns 409.
+
+Customers can reply `DECLINE 42` for ride 42. Only pending or price-pending
+requests matching the sender with booking consent and texts enabled qualify.
+A bare `DECLINE` requires exactly one eligible ride; otherwise the customer must
+clarify. Declines request administrator review, never automatic cancellation.
+Opt-outs remain phone-wide. Only the signed ride-specific link accepts a quote.
+
 ### Local staging login (Node 22.3+)
 
 From the backend directory run `env -i PATH="$PATH" node staging.js` on macOS/Linux.

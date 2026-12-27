@@ -110,7 +110,7 @@ router.post("/:id/review-request", requireUser, async (req, res) => {
     return res.status(503).json({ error: "Configure the Google Business Profile review link before sending." });
   }
   try {
-    await sendRideReviewSMS(ride.phone_number, reviewUrl);
+    await sendRideReviewSMS(ride.phone_number, reviewUrl, ride.id);
   } catch (err) {
     console.error("Ride review SMS failed.");
     return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });
@@ -261,7 +261,14 @@ function createRideHandler(adminScheduled) {
       if (adminScheduled && !noTexts && !isStaging && !productionCards) {
         return res.status(503).json({ error: "Card acceptance is unavailable. Quote not created." });
       }
+      const { submission_id } = req.body;
+      if (typeof submission_id !== "string" ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(submission_id)) {
+        return res.status(400).json({ error: "Missing or invalid submission ID. Refresh the booking form." });
+      }
       const ride = await createRide(adminScheduled ? null : userId, {
+        submission_id,
+        submitted_by_admin: adminScheduled ? req.user.id : undefined,
         service_type,
         first_name,
         last_name,
@@ -283,6 +290,11 @@ function createRideHandler(adminScheduled) {
         sms_consent: !noTexts && req.body.sms_consent === true,
       }, quote);
 
+      if (!ride) return res.status(409).json({ error: "This submission ID was already used for another request." });
+      if (ride.replayed) {
+        return res.json({ success: true, replayed: true, data: adminScheduled ? ride : publicRide(ride),
+          quoteSent: false });
+      }
       if (noTexts) return res.status(201).json({ data: ride, quoteSent: false });
 
       if (adminScheduled) {
@@ -311,12 +323,6 @@ function createRideHandler(adminScheduled) {
 
       res.status(201).json({ success: true, data: publicRide(ride) });
     } catch (err) {
-      if (err.code === "23505" && err.constraint === "rides_one_unconfirmed_per_phone") {
-        return res.status(409).json({
-          success: false,
-          error: "You already have a ride request awaiting confirmation. Please wait until our team confirms or cancels it before requesting another ride.",
-        });
-      }
       next(err);
     }
   };

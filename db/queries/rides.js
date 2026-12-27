@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import client from "#db/client";
 import { latestPreference } from "#db/queries/smsOptStatus";
 import { rideApprovalMessage, rideCompletionMessage } from "#utils/sms";
@@ -37,12 +38,15 @@ export async function createRide(userId, rideData, quote = null) {
     invoice_email,
   } = rideData;
 
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify([userId, rideData, quote])).digest("hex");
   const result = await client.query(
     `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled, luggage_count, invoice_delivery, invoice_email, vehicle_type, hourly_duration, service_type,
-                        sms_consent_at, quote_version, quoted_at)
+                        sms_consent_at, quote_version, quoted_at, submission_id, submission_hash)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-             CASE WHEN $22 THEN now() END, CASE WHEN $14 = 'price_pending' THEN 1 ELSE 0 END,
-             CASE WHEN $14 = 'price_pending' THEN now() END)
+             CASE WHEN $24 THEN now() END, CASE WHEN $14 = 'price_pending' THEN 1 ELSE 0 END,
+             CASE WHEN $14 = 'price_pending' THEN now() END, $22, $23)
+     ON CONFLICT (submission_id) DO NOTHING
      RETURNING *`,
     [
       userId,
@@ -66,11 +70,20 @@ export async function createRide(userId, rideData, quote = null) {
       rideData.vehicle_type,
       rideData.hourly_duration,
       rideData.service_type ?? (rideData.hourly_duration ? "hourly" : "point-to-point"),
+      rideData.submission_id,
+      fingerprint,
       !sms_disabled && rideData.sms_consent === true,
     ],
   );
 
-  return result.rows[0];
+  if (result.rows[0]) return result.rows[0];
+  // A competing insert may have committed while ON CONFLICT waited. Read it
+  // in a new statement, and never replay a different payload or caller.
+  const { rows } = await client.query(
+    `SELECT *, true AS replayed FROM rides WHERE submission_id = $1 AND submission_hash = $2`,
+    [rideData.submission_id, fingerprint],
+  );
+  return rows[0];
 }
 
 // Get all rides for a specific user
@@ -118,7 +131,7 @@ export async function getUnconfirmedRideIdsByPhone(phoneNumber) {
     `SELECT id FROM rides
      WHERE regexp_replace(phone_number, '[^0-9]', '', 'g') = ANY($1::text[])
        AND status IN ('pending', 'price_pending')
-       AND NOT sms_disabled
+       AND NOT sms_disabled AND sms_consent_at IS NOT NULL
      ORDER BY id`,
     [numbers],
   );

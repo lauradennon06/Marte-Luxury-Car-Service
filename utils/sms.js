@@ -78,12 +78,20 @@ async function sendSMS(toNumber, message) {
   }
 }
 
+async function sendRideSMS(phone, rideId, message, type) {
+  await sendSMS(phone, message);
+  // Never persist signed links, even when the provider accepts the message.
+  const history = type === "quote" ? `Quote sent for ride #${rideId}.` : message;
+  await logSMSMessage(phone, "outbound", history, type, rideId);
+  return true;
+}
+
 // Form consent applies to this booking only. A later STOP always takes precedence.
-async function sendBookingSMS(customerPhone, ride, message) {
+async function sendBookingSMS(customerPhone, ride, message, type) {
   requireProductionSMS();
   if (ride.sms_disabled || !ride.sms_consent_at || customerPhone !== ride.phone_number ||
       await getSmsPreference(ride.phone_number) === false) return false;
-  return sendSMS(ride.phone_number, message);
+  return sendRideSMS(ride.phone_number, ride.id, message, type);
 }
 
 function rideDestinationLine(ride) {
@@ -145,7 +153,7 @@ export function rideApprovalMessage(rideDetails) {
 
 export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   try {
-    return await sendBookingSMS(customerPhone, rideDetails, rideApprovalMessage(rideDetails));
+    return await sendBookingSMS(customerPhone, rideDetails, rideApprovalMessage(rideDetails), "booking_confirmed");
   } catch (error) {
     console.error("❌ Error sending approval SMS.");
     throw error;
@@ -179,10 +187,10 @@ export async function sendDayBeforeSMS(ride, driverName, driverPhone, plateNumbe
   if (!twilioConfigured) {
     throw new Error("Twilio is not configured for day-before confirmations");
   }
-  return sendBookingSMS(ride.phone_number, ride, dayBeforeMessage(ride, driverName, driverPhone, plateNumber, vehicleType));
+  return sendBookingSMS(ride.phone_number, ride, dayBeforeMessage(ride, driverName, driverPhone, plateNumber, vehicleType), "day_before_confirmation");
 }
 
-export async function sendRideReviewSMS(customerPhone, reviewUrl) {
+export async function sendRideReviewSMS(customerPhone, reviewUrl, rideId) {
   if (!twilioConfigured) {
     throw new Error("Twilio is not configured for ride review requests");
   }
@@ -195,7 +203,7 @@ export async function sendRideReviewSMS(customerPhone, reviewUrl) {
     "",
     "Reply OPT OUT to opt out.",
   ].join("\n");
-  return sendSMS(customerPhone, message);
+  return sendRideSMS(customerPhone, rideId, message, "review_request");
 }
 
 export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
@@ -204,7 +212,7 @@ export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
       ? "Hourly chauffeur ride"
       : `${rideDetails.car_make} ${rideDetails.car_model}`;
     const message = `Payment reminder: ${service} - Total due: $${rideDetails.total_cost}`;
-    return await sendBookingSMS(customerPhone, rideDetails, message);
+    return await sendBookingSMS(customerPhone, rideDetails, message, "payment_reminder");
   } catch (error) {
     console.error("❌ Error sending payment reminder SMS.");
     throw error;
@@ -219,7 +227,7 @@ export function rideCompletionMessage(ride) {
 
 export async function sendRideCompletionSMS(customerPhone, rideDetails) {
   try {
-    return await sendBookingSMS(customerPhone, rideDetails, rideCompletionMessage(rideDetails));
+    return await sendBookingSMS(customerPhone, rideDetails, rideCompletionMessage(rideDetails), "ride_completed");
   } catch (error) {
     console.error("❌ Error sending completion SMS.");
     throw error;
@@ -241,7 +249,7 @@ export async function sendRideRequestNotificationToAdmin(
       ? "NEW HOURLY QUOTE REQUEST"
       : "NEW RIDE REQUEST";
     const message = `${heading}: ${fullName} | ${rideDetails.phone_number} | Pickup: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to confirm: ${website}/admin`;
-    return await sendSMS(adminPhone, message);
+    return await sendRideSMS(adminPhone, rideDetails.id, `Ride #${rideDetails.id}: ${message}`, "admin_request");
   } catch (error) {
     console.error("❌ Error sending admin notification SMS.");
     throw error;
@@ -264,17 +272,8 @@ export async function sendRideConfirmationToCustomer(
 
 For assistance, call 914-906-5308 or email info@martecarservice.com.
 
-To cancel this request, reply DECLINE. Reply OPT OUT to stop texts.`;
-    if (!(await sendBookingSMS(customerPhone, rideDetails, confirmationMessage))) return false;
-    await logSMSMessage(
-      customerPhone,
-      "outbound",
-      confirmationMessage,
-      "ride_confirmation",
-      rideDetails.id,
-    );
-
-    return true;
+To cancel this request, reply DECLINE ${rideDetails.id}. Reply OPT OUT to stop texts.`;
+    return await sendBookingSMS(customerPhone, rideDetails, confirmationMessage, "ride_confirmation");
   } catch (error) {
     console.error("❌ Error sending confirmation SMS.");
     throw error;
@@ -294,7 +293,7 @@ export async function sendCustomerConfirmedNotificationToAdmin(
     );
     const pickupTime = formatTimeToAmPm(rideDetails.pickup_time);
     const message = `✅ CUSTOMER CONFIRMED: ${fullName} | ${rideDetails.phone_number} | Accepted price quote of $${rideDetails.total_cost} | Route: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to complete: ${website}/admin`;
-    return await sendSMS(adminPhone, message);
+    return await sendRideSMS(adminPhone, rideDetails.id, message, "admin_customer_confirmed");
   } catch (error) {
     console.error("❌ Error sending customer confirmed notification SMS.");
     throw error;
@@ -304,14 +303,12 @@ export async function sendCustomerConfirmedNotificationToAdmin(
 export function sendCancellationReviewToAdmin(
   adminPhone,
   customerPhone,
-  rideIds,
+  rideId,
 ) {
-  const matches = rideIds.length
-    ? `Unconfirmed ride IDs: ${rideIds.join(", ")}.`
-    : "No unconfirmed request matched this number.";
-  return sendSMS(
-    adminPhone,
-    `Customer ${customerPhone} replied DECLINE to withdraw their ride request. ${matches} No ride was cancelled automatically. Please review and cancel the correct request in the admin dashboard: ${website}/admin`,
+  return sendRideSMS(
+    adminPhone, rideId,
+    `Customer ${customerPhone} replied DECLINE for ride #${rideId}. No ride was cancelled automatically. Please review the request in the admin dashboard: ${website}/admin`,
+    "admin_decline",
   );
 }
 
@@ -333,7 +330,7 @@ From: ${ride.pickup_location}
 ${rideDestinationLine(ride)}
 
 For assistance, call +1 (914) 906-5308 or email info@martecarservice.com.`;
-    return await sendBookingSMS(ride.phone_number, ride, message);
+    return await sendBookingSMS(ride.phone_number, ride, message, "ride_cancelled");
   } catch (error) {
     console.error("❌ Error sending cancellation SMS.");
     throw error;
@@ -363,8 +360,8 @@ export async function sendPriceQuoteWithCardLink(
     const message = `The subtotal for your trip is: $${total_cost}\n This excludes any processing fees and local taxes.
     Gratuity is not mandatory, but always appreciated. You will have the opportunity to include a tip at the time of payment.
 
-    \n From: ${pickup_location}\n${rideDestinationLine(rideDetails)}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
-    if (!(await sendBookingSMS(customerPhone, rideDetails, message))) {
+    \n From: ${pickup_location}\n${rideDestinationLine(rideDetails)}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE ${rideDetails.id}.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
+    if (!(await sendBookingSMS(customerPhone, rideDetails, message, "quote"))) {
       throw new Error("Quote SMS is not permitted.");
     }
     return true;
@@ -385,7 +382,7 @@ export async function sendCardOnFileConfirmationToAdmin(
       ? `${rideDestinationLine(customerDetails)} | `
       : "";
     const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | ${service}Customer accepted the quote and saved a card. Please log in to confirm the booking: ${website}/admin`;
-    return await sendSMS(adminPhone, message);
+    return await sendRideSMS(adminPhone, customerDetails.id, `Ride #${customerDetails.id}: ${message}`, "admin_card_saved");
   } catch (error) {
     console.error("❌ Error sending card confirmation to admin SMS.");
     throw error;
@@ -406,7 +403,7 @@ export async function sendRideConfirmationSMS(
       ...confirmedRideLines(rideDetails),
       "",
     ].join("\n");
-    return await sendBookingSMS(customerPhone, rideDetails, message);
+    return await sendBookingSMS(customerPhone, rideDetails, message, "booking_confirmed");
   } catch (error) {
     console.error("❌ Error sending ride confirmation SMS.");
     throw error;

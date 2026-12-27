@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const query = vi.fn();
@@ -141,7 +141,7 @@ it("rejects invalid prices, missing consent, opt-outs and ineligible rides witho
 
 it("only records explicit customer consent and returns public trip fields", async () => {
   await start();
-  const body = { ...base, sms_consent_at: "forged" };
+  const body = { ...base, submission_id: randomUUID(), sms_consent_at: "forged" };
   for (const sms_consent of [undefined, false, "true"]) {
     expect((await send("/rides", { ...body, sms_consent }, "")).status).toBe(409);
   }

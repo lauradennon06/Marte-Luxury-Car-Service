@@ -53,3 +53,4 @@ CREATE TABLE rides (
 \ir migrations/009_ride_service_type.sql
 \ir migrations/010_quote_delivery.sql
 \ir migrations/011_sandbox_card_acceptance.sql
+\ir migrations/012_independent_ride_requests.sql

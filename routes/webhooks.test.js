@@ -13,7 +13,8 @@ vi.mock("#utils/sms", () => ({
 }));
 
 import { getSmsPreference, logSMSMessage, setOptInStatus } from "#db/queries/smsOptStatus";
-import { sendOptOutConfirmationSMS } from "#utils/sms";
+import { getUnconfirmedRideIdsByPhone } from "#db/queries/rides";
+import { sendCancellationReviewToAdmin, sendOptOutConfirmationSMS } from "#utils/sms";
 import router from "./webhooks.js";
 
 const publicOrigin = "https://api.example.test";
@@ -81,6 +82,30 @@ it("does not write preferences or return TwiML messages outside verified product
   }
   expect(logSMSMessage).not.toHaveBeenCalled();
   expect(setOptInStatus).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["DECLINE 42", [41, 42], 42],
+  ["decline #41", [41, 42], 41],
+  ["DECLINE", [41, 42], null],
+  ["DECLINE 99", [41], null],
+  ["DECLINE", [41], 41],
+  ["DECLINE 42", [], null],
+])("routes %s only to a matching eligible booking among %j", async (Body, ids, expected) => {
+  vi.stubEnv("ADMIN_PHONE_NUMBER", "+12025550102");
+  getUnconfirmedRideIdsByPhone.mockResolvedValueOnce(ids);
+  const body = { ...sms, Body };
+  const signature = twilio.getExpectedTwilioSignature(authToken, `${publicOrigin}${smsPath}`, body);
+  const reply = await (await submit(smsPath, body, signature)).text();
+  expect(getUnconfirmedRideIdsByPhone).toHaveBeenCalledWith(sms.From);
+  expect(logSMSMessage).toHaveBeenCalledWith(sms.From, "inbound", Body, "customer_reply", expected, sms.MessageSid);
+  if (expected) {
+    expect(sendCancellationReviewToAdmin).toHaveBeenCalledExactlyOnceWith("+12025550102", sms.From, expected);
+    expect(reply).toContain(`ride #${expected}`);
+  } else {
+    expect(sendCancellationReviewToAdmin).not.toHaveBeenCalled();
+    expect(reply).toContain("No ride was cancelled");
+  }
 });
 
 it("suppresses automated replies after an opt-out", async () => {
