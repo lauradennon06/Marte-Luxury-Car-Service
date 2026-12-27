@@ -1,4 +1,66 @@
 import client from "#db/client";
+import { isStaging } from "#utils/staging";
+
+// The argument is a SQL placeholder or column reference, never customer input.
+export function latestPreference(phone) {
+  return `SELECT opted_in FROM sms_opt_status
+          WHERE regexp_replace(regexp_replace(phone_number, '[^0-9]', '', 'g'), '^1([0-9]{10})$', '\\1')
+              = regexp_replace(regexp_replace(${phone}, '[^0-9]', '', 'g'), '^1([0-9]{10})$', '\\1')
+          ORDER BY updated_at DESC, id DESC LIMIT 1`;
+}
+
+export function simulateQuote(ride) {
+  return simulateMessage(ride, "quote", `Your ride subtotal is $${ride.total_cost}. Review your quote using the secure link.`);
+}
+
+export async function simulateMessage(ride, type, preview, recipient = ride.phone_number) {
+  if (!isStaging) throw new Error("Simulation is staging only.");
+  const version = type === "quote" ? ride.quote_version : null;
+  const result = await client.query(
+    `INSERT INTO sms_messages (ride_id, phone_number, direction, message_type, body, status, quote_version)
+     SELECT id, $2, 'outbound', $3, $4, 'simulated', $5 FROM rides
+     WHERE id = $1 AND NOT sms_disabled AND sms_consent_at IS NOT NULL
+       AND phone_number = $6 AND (${latestPreference("$6")}) IS NOT FALSE
+       AND ($5::integer IS NULL OR
+         (quote_version = $5 AND status = 'price_pending' AND square_card_id IS NULL
+          AND quoted_at > now() - interval '7 days'))
+     ON CONFLICT (ride_id, quote_version) DO NOTHING RETURNING id`,
+    [ride.id, recipient, type, preview, version, ride.phone_number],
+  );
+  if (!result.rowCount && (version == null || !(await hasSimulatedQuote(ride)))) {
+    throw new Error("Message no longer eligible.");
+  }
+}
+
+export async function hasSimulatedQuote(ride) {
+  if (!isStaging) throw new Error("Simulation is staging only.");
+  const result = await client.query(
+    `SELECT 1 FROM sms_messages WHERE ride_id = $1 AND quote_version = $2
+       AND message_type = 'quote' AND status = 'simulated'`,
+    [ride.id, ride.quote_version],
+  );
+  return result.rowCount > 0;
+}
+
+export async function listSimulatedMessages() {
+  if (!isStaging) throw new Error("Simulation is staging only.");
+  const { rows } = await client.query(
+    `SELECT m.id, m.ride_id, m.message_type, m.body AS preview, m.created_at,
+            right(regexp_replace(m.phone_number, '[^0-9]', '', 'g'), 4) AS last_four,
+            m.quote_version,
+            CASE WHEN m.quote_version IS NULL THEN 'simulated'
+                 WHEN m.quote_version <> r.quote_version THEN 'superseded'
+                 WHEN r.status <> 'price_pending' OR r.square_card_id IS NOT NULL
+                      OR r.sms_disabled OR r.sms_consent_at IS NULL
+                      OR (${latestPreference("r.phone_number")}) IS FALSE THEN 'closed'
+                 WHEN r.quoted_at <= now() - interval '7 days' THEN 'expired'
+                 ELSE 'simulated' END AS status
+     FROM sms_messages m JOIN rides r ON r.id = m.ride_id
+     WHERE m.status = 'simulated' AND m.direction = 'outbound'
+     ORDER BY m.id DESC`,
+  );
+  return rows;
+}
 
 // Check if a customer is new (never received SMS opt-in message)
 export async function isNewCustomer(phoneNumber) {
@@ -18,10 +80,7 @@ export async function isNewCustomer(phoneNumber) {
 export async function getSmsPreference(phoneNumber) {
   try {
     const result = await client.query(
-      `SELECT opted_in FROM sms_opt_status
-       WHERE regexp_replace(regexp_replace(phone_number, '[^0-9]', '', 'g'), '^1([0-9]{10})$', '\\1')
-           = regexp_replace(regexp_replace($1, '[^0-9]', '', 'g'), '^1([0-9]{10})$', '\\1')
-       ORDER BY updated_at DESC, id DESC LIMIT 1`,
+      latestPreference("$1"),
       [phoneNumber],
     );
 

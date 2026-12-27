@@ -1,5 +1,6 @@
 export const stagingHost =
   "ep-sparkling-darkness-bm2x8qhb-pooler.c-18.us-east-1.aws.neon.tech";
+export const stagingOrigin = "https://marte-luxury-frontend-staging.vercel.app";
 
 const database = URL.parse(process.env.DATABASE_URL);
 export const isStaging =

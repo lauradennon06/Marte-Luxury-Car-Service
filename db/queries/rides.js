@@ -1,4 +1,5 @@
 import client from "#db/client";
+import { latestPreference } from "#db/queries/smsOptStatus";
 
 // Create a new ride request
 export async function createRide(userId, rideData, quote = null) {
@@ -21,8 +22,11 @@ export async function createRide(userId, rideData, quote = null) {
   } = rideData;
 
   const result = await client.query(
-    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled, luggage_count, invoice_delivery, invoice_email, vehicle_type, hourly_duration, service_type)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+    `INSERT INTO rides (user_id, first_name, last_name, phone_number, email, pickup_location, dropoff_location, pickup_date, pickup_time, num_passengers, special_requests, flight_information, total_cost, status, sms_disabled, luggage_count, invoice_delivery, invoice_email, vehicle_type, hourly_duration, service_type,
+                        sms_consent_at, quote_version, quoted_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
+             CASE WHEN $22 THEN now() END, CASE WHEN $14 = 'price_pending' THEN 1 ELSE 0 END,
+             CASE WHEN $14 = 'price_pending' THEN now() END)
      RETURNING *`,
     [
       userId,
@@ -46,6 +50,7 @@ export async function createRide(userId, rideData, quote = null) {
       rideData.vehicle_type,
       rideData.hourly_duration,
       rideData.service_type ?? (rideData.hourly_duration ? "hourly" : "point-to-point"),
+      !sms_disabled && rideData.sms_consent === true,
     ],
   );
 
@@ -167,14 +172,17 @@ export async function updateRideStatus(rideId, status) {
   return result.rows[0];
 }
 
-// Update ride total cost (for price quotes)
-export async function updateRideTotalCost(rideId, totalCost) {
+// Compare-and-swap prevents a stale dashboard from replacing a newer quote.
+export async function saveQuote(ride, amount) {
   const result = await client.query(
-    `UPDATE rides 
-     SET total_cost = $1, updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2
+    `UPDATE rides SET total_cost = $1, status = 'price_pending',
+       quote_version = quote_version + 1, quoted_at = now(),
+       payment_link_sent_at = NULL, updated_at = now()
+     WHERE id = $2 AND quote_version = $3 AND status IN ('pending', 'price_pending')
+       AND square_card_id IS NULL AND NOT sms_disabled AND sms_consent_at IS NOT NULL
+       AND phone_number = $4 AND (${latestPreference("$4")}) IS NOT FALSE
      RETURNING *`,
-    [totalCost, rideId],
+    [amount, ride.id, ride.quote_version, ride.phone_number],
   );
 
   return result.rows[0];
@@ -293,6 +301,9 @@ export async function updateRideAdmin(rideId, updates) {
          pickup_time = COALESCE($8, pickup_time),
          num_passengers = COALESCE($9, num_passengers),
          special_requests = COALESCE($10, special_requests),
+         sms_consent_at = CASE WHEN $3 IS NULL OR $3 = phone_number THEN sms_consent_at END,
+         quote_version = CASE WHEN $3 IS NOT NULL AND $3 <> phone_number
+                              THEN quote_version + 1 ELSE quote_version END,
          flight_information = NULLIF(COALESCE($12, flight_information), ''),
          vehicle_type = COALESCE($13, vehicle_type),
          luggage_count = COALESCE($14, luggage_count),

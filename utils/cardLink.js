@@ -1,19 +1,29 @@
 import jwt from "jsonwebtoken";
+import { isStaging, stagingOrigin } from "#utils/staging";
 
 const PURPOSE = "save-card";
-const EXPIRES_IN = "7d";
+const lifetime = 7 * 24 * 60 * 60;
 
 // Derived secret so a card link can never be used as a login token (and vice versa)
 function secret() {
-  return `${process.env.JWT_SECRET}:${PURPOSE}`;
+  if (!process.env.JWT_SECRET?.trim()) throw new Error("Card link signing is not configured.");
+  return `${process.env.JWT_SECRET}:${isStaging ? "staging:" : ""}${PURPOSE}`;
+}
+
+export function quoteExpired(ride) {
+  return !ride.quoted_at || !(new Date(ride.quoted_at).getTime() + lifetime * 1000 > Date.now());
 }
 
 /** Signed, expiring token embedded in the "Save your card" link. Bound to one ride and quote amount. */
 export function createCardLinkToken(ride, totalCost) {
   return jwt.sign(
-    { purpose: PURPOSE, rideId: ride.id, amount: Number(totalCost).toFixed(2) },
+    {
+      purpose: PURPOSE, rideId: ride.id, amount: Number(totalCost).toFixed(2),
+      version: ride.quote_version ?? 0,
+      iat: Math.floor((ride.quoted_at ? new Date(ride.quoted_at).getTime() : Date.now()) / 1000),
+    },
     secret(),
-    { expiresIn: EXPIRES_IN },
+    { expiresIn: lifetime },
   );
 }
 
@@ -21,9 +31,17 @@ export function createCardLinkToken(ride, totalCost) {
 export function verifyCardLinkToken(token) {
   const payload = jwt.verify(token, secret());
   if (payload.purpose !== PURPOSE) throw new Error("Invalid token purpose");
-  return { rideId: payload.rideId, amount: payload.amount };
+  return { rideId: payload.rideId, amount: payload.amount, version: payload.version ?? 0 };
+}
+
+export function matchesQuote(link, ride) {
+  return ride && ride.id === link.rideId && ride.quote_version === link.version &&
+    ride.total_cost != null && Number(ride.total_cost).toFixed(2) === link.amount;
 }
 
 export function buildCardLinkUrl(token) {
+  // A fragment never reaches Vercel's request URL or access logs.
+  if (isStaging) return `${stagingOrigin}/save-card#${token}`;
+  if (!process.env.FRONTEND_URL) throw new Error("Missing frontend origin.");
   return `${process.env.FRONTEND_URL}/save-card/${token}`;
 }

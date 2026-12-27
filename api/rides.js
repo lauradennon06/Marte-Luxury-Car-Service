@@ -8,7 +8,7 @@ import {
   getRidesByPhoneNumber,
   getAllRides,
   updateRideStatus,
-  updateRideTotalCost,
+  saveQuote,
   updatePaidStatus,
   updateRide,
   updateRideAdmin,
@@ -26,9 +26,10 @@ import {
   sendPriceQuoteWithCardLink,
   sendRideCancellationToCustomer,
 } from "#utils/sms";
-import { createCardLinkToken, buildCardLinkUrl } from "#utils/cardLink";
+import { createCardLinkToken, buildCardLinkUrl, quoteExpired } from "#utils/cardLink";
+import { isStaging } from "#utils/staging";
 import { markCardLinkSent } from "#db/queries/payments";
-import { getSmsPreference, isOptedIn, markOptInMessageSent } from "#db/queries/smsOptStatus";
+import { getSmsPreference, isOptedIn, markOptInMessageSent, simulateMessage, simulateQuote } from "#db/queries/smsOptStatus";
 
 const router = Router();
 
@@ -116,13 +117,36 @@ const requiredRideFields = requireBody(
     "num_passengers",
   );
 
-async function textSavedQuote(ride) {
-  if ((await getSmsPreference(ride.phone_number)) === false) {
-    throw new Error("Customer opted out of SMS");
+function validPrice(value) {
+  return ["number", "string"].includes(typeof value) &&
+    /^\d{1,8}(\.\d{1,2})?$/.test(String(value)) && Number(value) > 0;
+}
+
+function publicRide(ride) {
+  const { id, status, pickup_location, dropoff_location, pickup_date, pickup_time,
+    hourly_duration, vehicle_type, num_passengers, service_type } = ride;
+  return { id, status, pickup_location, dropoff_location, pickup_date, pickup_time,
+    hourly_duration, vehicle_type, num_passengers, service_type };
+}
+
+async function deliverQuote(ride) {
+  try {
+    if (isStaging) {
+      await simulateQuote(ride);
+      return { delivery: "simulated", quoteSent: false };
+    }
+    const cardLink = buildCardLinkUrl(createCardLinkToken(ride, ride.total_cost));
+    await sendPriceQuoteWithCardLink(ride.phone_number, ride, cardLink);
+    await markCardLinkSent(ride.id, ride.quote_version);
+    return { delivery: "accepted", quoteSent: true };
+  } catch {
+    console.error("Quote saved; delivery not confirmed.");
+    return {
+      delivery: isStaging ? "failed" : "unknown", quoteSent: false,
+      warning: isStaging ? "Quote saved. Retry simulation from the outbox." :
+        "Quote saved. Check Twilio delivery history before taking further action.",
+    };
   }
-  const cardLink = buildCardLinkUrl(createCardLinkToken(ride, ride.total_cost));
-  await sendPriceQuoteWithCardLink(ride.phone_number, ride, cardLink);
-  await markCardLinkSent(ride.id);
 }
 
 function rideDetailsError({ hourly_duration, vehicle_type, luggage_count, invoice_delivery, invoice_email }) {
@@ -216,13 +240,12 @@ function createRideHandler(adminScheduled) {
           return res.status(400).json({ error: "Invalid booking SMS setting." });
         }
         quote = req.body.total_cost === "" ? null : req.body.total_cost ?? null;
-        if (!(noTexts && quote === null) && (!["number", "string"].includes(typeof quote) ||
-            !/^\d{1,8}(\.\d{1,2})?$/.test(String(quote)) || Number(quote) <= 0)) {
+        if (!(noTexts && quote === null) && !validPrice(quote)) {
           return res.status(400).json({ error: "Enter a positive quote amount with up to two decimal places." });
         }
-        if (!noTexts && (req.body.sms_consent !== true || (await getSmsPreference(phone_number)) === false)) {
-          return res.status(409).json({ error: "Cannot send the quote without customer SMS consent or while the number is opted out." });
-        }
+      }
+      if (!noTexts && (req.body.sms_consent !== true || (await getSmsPreference(phone_number)) === false)) {
+        return res.status(409).json({ error: "SMS consent is required and the number must not be opted out." });
       }
       const ride = await createRide(adminScheduled ? null : userId, {
         service_type,
@@ -243,39 +266,38 @@ function createRideHandler(adminScheduled) {
         invoice_delivery,
         invoice_email: invoice_delivery === "email" ? invoice_email.trim() : null,
         sms_disabled: noTexts,
+        sms_consent: !noTexts && req.body.sms_consent === true,
       }, quote);
 
       if (noTexts) return res.status(201).json({ data: ride, quoteSent: false });
 
       if (adminScheduled) {
-        try {
-          // The quote replaces the welcome text for this admin-assisted booking.
-          await markOptInMessageSent(phone_number);
-          await textSavedQuote(ride);
-        } catch (err) {
-          console.error("Quote submission could not be confirmed.");
-          return res.status(201).json({ data: ride, quoteSent: false,
-            warning: `Ride #${ride.id} was saved, but quote submission could not be confirmed. Check Twilio before retrying from this ride.` });
+        const result = await deliverQuote(ride);
+        if (result.quoteSent) {
+          try {
+            await markOptInMessageSent(phone_number);
+          } catch {
+            console.error("Quote accepted; could not record notification preference.");
+          }
         }
-        return res.status(201).json({ data: ride, quoteSent: true });
+        return res.status(201).json({ data: ride, quoteSaved: true, ...result });
       }
 
-      // Send SMS notifications
       try {
-        // Send admin notification
         const adminPhoneNumber = process.env.ADMIN_PHONE_NUMBER;
-        if (adminPhoneNumber) {
-          await sendRideRequestNotificationToAdmin(adminPhoneNumber, ride);
+        if (isStaging) {
+          await simulateMessage(ride, "acknowledgment", "Your ride request was received. We will follow up with a quote.");
+          if (adminPhoneNumber) await simulateMessage(ride, "admin", "New ride request awaiting review.", adminPhoneNumber);
+        } else {
+          if (adminPhoneNumber) await sendRideRequestNotificationToAdmin(adminPhoneNumber, ride);
+          await sendRideConfirmationToCustomer(phone_number, ride);
         }
-
-        // Send customer confirmation
-        await sendRideConfirmationToCustomer(phone_number, ride);
       } catch (smsError) {
         // Log SMS errors but don't fail the request
         console.error("SMS notification error.");
       }
 
-      res.status(201).json({ success: true, data: ride });
+      res.status(201).json({ success: true, data: publicRide(ride) });
     } catch (err) {
       if (err.code === "23505" && err.constraint === "rides_one_unconfirmed_per_phone") {
         return res.status(409).json({
@@ -309,7 +331,7 @@ router.get("/", requireUser, async (req, res, next) => {
       rides = await getRidesByUserId(req.user.id);
     }
 
-    res.json({ success: true, data: rides });
+    res.json({ success: true, data: rides, stagingOutbox: isStaging && req.user.role === "admin" });
   } catch (err) {
     next(err);
   }
@@ -319,7 +341,7 @@ router.get("/", requireUser, async (req, res, next) => {
 router.get("/phone/:phone", async (req, res, next) => {
   try {
     const rides = await getRidesByPhoneNumber(req.params.phone);
-    const data = rides.map(({ invoice_email, invoice_delivery, ...ride }) => ride);
+    const data = rides.map(publicRide);
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -551,7 +573,10 @@ router.patch(
         return res.status(403).json({ success: false, error: "Unauthorized" });
       }
 
-      const { total_cost } = req.body;
+      const { total_cost, quote_version } = req.body;
+      if (!validPrice(total_cost)) {
+        return res.status(400).json({ error: "Enter a positive price with up to two decimal places." });
+      }
       const rideId = req.params.id;
 
       // Get ride details before updating
@@ -577,19 +602,19 @@ router.patch(
         });
       }
 
-      // Save the total_cost first so the card link is bound to this exact quote
-      await updateRideTotalCost(rideId, total_cost);
-      const rideWithStatus = await updateRideStatus(rideId, "price_pending");
-
-      try {
-        await textSavedQuote(rideWithStatus);
-        console.log("Price quote with card link sent.");
-      } catch (smsErr) {
-        console.error("SMS failed but price status was set.");
-        return res.status(502).json({ error: "Quote saved, but submission could not be confirmed. Check SMS consent and Twilio before retrying." });
+      if (!rideDetails.sms_consent_at || await getSmsPreference(rideDetails.phone_number) === false) {
+        return res.status(409).json({ error: "Current booking consent is required for a quote." });
       }
-
-      res.json({ success: true, data: rideWithStatus });
+      if (!Number.isInteger(quote_version) || rideDetails.quote_version !== quote_version) {
+        return res.status(409).json({ error: "Quote changed. Refresh the ride before quoting again." });
+      }
+      if (rideDetails.status === "price_pending" && !quoteExpired(rideDetails) &&
+          Number(rideDetails.total_cost) === Number(total_cost)) {
+        return res.json({ data: rideDetails, quoteSaved: true, delivery: "unchanged" });
+      }
+      const saved = await saveQuote(rideDetails, total_cost);
+      if (!saved) return res.status(409).json({ error: "Ride changed. Refresh before retrying." });
+      res.json({ success: true, quoteSaved: true, data: saved, ...await deliverQuote(saved) });
     } catch (err) {
       console.error("Error in send-price endpoint.");
       next(err);

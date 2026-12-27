@@ -3,7 +3,7 @@ import { isStaging } from "#utils/staging";
 import requireBody from "#middleware/requireBody";
 import { getRideById } from "#db/queries/rides";
 import { saveRideCard } from "#db/queries/payments";
-import { verifyCardLinkToken } from "#utils/cardLink";
+import { matchesQuote, verifyCardLinkToken } from "#utils/cardLink";
 import {
   getOrCreateSquareCustomer,
   saveCardOnFile,
@@ -32,7 +32,7 @@ async function resolveCardLink(token, res) {
   }
 
   const ride = await getRideById(link.rideId);
-  if (!ride || Number(ride.total_cost).toFixed(2) !== link.amount) {
+  if (!matchesQuote(link, ride)) {
     res.status(400).json({
       success: false,
       error: "This quote is no longer valid. Please contact us for a new one.",
@@ -140,6 +140,7 @@ router.post(
       }
 
       const updated = await saveRideCard(ride.id, {
+        version: ride.quote_version,
         customerId,
         cardId: card.id,
         brand: card.brand,

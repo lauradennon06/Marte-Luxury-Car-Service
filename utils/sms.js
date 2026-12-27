@@ -1,4 +1,4 @@
-import { isStaging } from "#utils/staging";
+import { isStaging, stagingOrigin } from "#utils/staging";
 import {
   isNewCustomer,
   markOptInMessageSent,
@@ -7,6 +7,7 @@ import {
 } from "#db/queries/smsOptStatus";
 
 const accountSid = process.env.TWILIO_ACCOUNT_SID;
+const website = isStaging ? stagingOrigin : "https://marteluxurycarservice.com";
 const apiKeySid = process.env.TWILIO_API_KEY_SID;
 const apiKeySecret = process.env.TWILIO_API_KEY_SECRET;
 const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
@@ -172,7 +173,7 @@ export async function sendRideApprovalSMS(customerPhone, rideDetails) {
       "Email info@marteluxurycarservice.com",
       "",
       "Please review the cancellation policy in our Terms of Service:",
-      "https://marteluxurycarservice.com/terms",
+      `${website}/terms`,
     ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {
@@ -263,7 +264,7 @@ export async function sendRideRequestNotificationToAdmin(
     const heading = rideDetails.hourly_duration
       ? "NEW HOURLY QUOTE REQUEST"
       : "NEW RIDE REQUEST";
-    const message = `${heading}: ${fullName} | ${rideDetails.phone_number} | Pickup: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to confirm: https://marteluxurycarservice.com/admin`;
+    const message = `${heading}: ${fullName} | ${rideDetails.phone_number} | Pickup: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to confirm: ${website}/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
     console.error("❌ Error sending admin notification SMS.");
@@ -332,7 +333,7 @@ export async function sendCustomerConfirmedNotificationToAdmin(
       { weekday: "short", month: "short", day: "numeric" },
     );
     const pickupTime = formatTimeToAmPm(rideDetails.pickup_time);
-    const message = `✅ CUSTOMER CONFIRMED: ${fullName} | ${rideDetails.phone_number} | Accepted price quote of $${rideDetails.total_cost} | Route: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to complete: https://marteluxurycarservice.com/admin`;
+    const message = `✅ CUSTOMER CONFIRMED: ${fullName} | ${rideDetails.phone_number} | Accepted price quote of $${rideDetails.total_cost} | Route: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to complete: ${website}/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
     console.error("❌ Error sending customer confirmed notification SMS.");
@@ -420,7 +421,7 @@ export async function sendCardOnFileConfirmationToAdmin(
     const service = customerDetails.hourly_duration
       ? `${rideDestinationLine(customerDetails)} | `
       : "";
-    const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | ${service}Customer accepted the quote and saved a card. Please log in to confirm the booking: https://marteluxurycarservice.com/admin`;
+    const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | ${service}Customer accepted the quote and saved a card. Please log in to confirm the booking: ${website}/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
     console.error("❌ Error sending card confirmation to admin SMS.");

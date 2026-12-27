@@ -50,3 +50,4 @@ CREATE TABLE rides (
 \ir migrations/007_ride_vehicle.sql
 \ir migrations/008_hourly_rides.sql
 \ir migrations/009_ride_service_type.sql
+\ir migrations/010_quote_delivery.sql

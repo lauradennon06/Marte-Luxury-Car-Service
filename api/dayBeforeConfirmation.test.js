@@ -83,7 +83,7 @@ it("rejects past public pickups and allows later pickups using New York time", a
       ["2026-12-01", "19:31", 201],
       ["2026-12-02", "00:01", 201],
     ]) {
-      const response = await submit({ ...ride, pickup_date, pickup_time }, "user", "/");
+      const response = await submit({ ...ride, pickup_date, pickup_time, sms_consent: true }, "user", "/");
       expect(response.status).toBe(status);
     }
     expect(createRide).toHaveBeenCalledTimes(2);
@@ -95,7 +95,7 @@ it("rejects past public pickups and allows later pickups using New York time", a
 it("records luggage and only keeps an invoice email for email delivery", async () => {
   createRide.mockResolvedValue(ride);
   for (const method of ["email", "text"]) {
-    const body = { ...ride, pickup_date: "2099-12-01", luggage_count: 0, invoice_delivery: method, invoice_email: " rider@example.org " };
+    const body = { ...ride, sms_consent: true, pickup_date: "2099-12-01", luggage_count: 0, invoice_delivery: method, invoice_email: " rider@example.org " };
     expect((await submit(body, "user", "/")).status).toBe(201);
     expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
       luggage_count: 0, invoice_delivery: method,
@@ -110,7 +110,7 @@ it("accepts hourly quotes without a destination and preserves hours, vehicle and
   for (const [hourly_duration, vehicle_type, invoice_delivery] of [
     ["3", undefined, "text"], ["8+", "sprinter-van", "email"],
   ]) {
-    const body = { ...pickup, pickup_date: "2099-12-01", hourly_duration, vehicle_type,
+    const body = { ...pickup, sms_consent: true, pickup_date: "2099-12-01", hourly_duration, vehicle_type,
       invoice_delivery, invoice_email: " rider@example.org " };
     expect((await submit(body, "user", "/")).status).toBe(201);
     expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
@@ -122,7 +122,7 @@ it("accepts hourly quotes without a destination and preserves hours, vehicle and
 
 it("keeps airport transfers distinct while requiring the same trip details as point-to-point rides", async () => {
   createRide.mockResolvedValue(ride);
-  const trip = { ...ride, pickup_date: "2099-12-01", flight_information: "DL123" };
+  const trip = { ...ride, sms_consent: true, pickup_date: "2099-12-01", flight_information: "DL123" };
   for (const service_type of ["point-to-point", "airport-transfer"]) {
     expect((await submit({ ...trip, service_type }, "user", "/")).status).toBe(201);
     expect(createRide).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
@@ -185,9 +185,14 @@ it("rejects invalid ride details before creating or editing a ride", async () =>
 });
 
 it("keeps invoice details out of public phone lookups", async () => {
-  getRidesByPhoneNumber.mockResolvedValue([{ ...ride, invoice_delivery: "email", invoice_email: "rider@example.org" }]);
+  getRidesByPhoneNumber.mockResolvedValue([{ ...ride, user_id: 2, square_customer_id: "customer",
+    square_card_id: "card", invoice_delivery: "email", invoice_email: "rider@example.org" }]);
   const response = await submit(undefined, "user", `/phone/${ride.phone_number}`, "GET");
-  expect((await response.json()).data).toEqual([ride]);
+  expect((await response.json()).data).toEqual([{
+    id: ride.id, pickup_date: ride.pickup_date, pickup_time: ride.pickup_time,
+    pickup_location: ride.pickup_location, dropoff_location: ride.dropoff_location,
+    num_passengers: ride.num_passengers, status: ride.status,
+  }]);
 });
 
 it("keeps a no-text booking silent through scheduling and subsequent ride updates", async () => {

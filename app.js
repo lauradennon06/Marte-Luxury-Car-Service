@@ -3,6 +3,8 @@ const app = express();
 export default app;
 
 import usersRouter from "#api/users";
+import outboxRouter from "#api/outbox";
+import { isStaging } from "#utils/staging";
 import ridesRouter from "#api/rides";
 import paymentsRouter from "#api/payments";
 import webhooksRouter from "#api/webhooks";
@@ -28,6 +30,7 @@ app.get("/", (req, res) => res.send("Hello, World!"));
 app.use("/users", usersRouter);
 app.use("/rides", ridesRouter);
 app.use("/payments", paymentsRouter);
+if (isStaging) app.use("/staging/outbox", outboxRouter);
 
 app.use(handlePostgresErrors);
 app.use((err, req, res, next) => {
