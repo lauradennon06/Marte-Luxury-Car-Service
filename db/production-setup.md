@@ -16,21 +16,42 @@ shell commands, environment files or logs.
    A pooled URL, another region or extra connection options are not accepted.
    The client enforces certificate and hostname verification, including for
    URLs specifying `sslmode=require`.
-2. Before writing, check identity and emptiness through a trusted read-only
-   session on that same target:
+2. Before writing, check identity and schema through a trusted read-only
+   session on that same target using the intended initialization role:
 
    ```sql
+   BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+   SET LOCAL lock_timeout = '3s';
+   SET LOCAL statement_timeout = '15s';
    SELECT current_database(), current_schema(),
           current_setting('neon.endpoint_id', true) AS endpoint,
           current_setting('neon.branch_id', true) AS branch;
-   SELECT pg_describe_object(classid, objid, objsubid)
-   FROM pg_depend
-   WHERE refclassid = 'pg_namespace'::regclass AND refobjid = 'public'::regnamespace;
+   SELECT pg_describe_object(d.classid, d.objid, d.objsubid), d.deptype,
+          a.defaclobjtype, a.defaclacl
+   FROM pg_catalog.pg_depend d
+   LEFT JOIN pg_catalog.pg_default_acl a
+     ON d.classid = 'pg_catalog.pg_default_acl'::regclass AND a.oid = d.objid
+   WHERE d.refclassid = 'pg_catalog.pg_namespace'::regclass
+     AND d.refobjid = 'public'::regnamespace;
    ```
 
-   Expect `neondb`, `public`, `ep-tiny-moon-bm1e3r19`, `br-bold-block-bm2csgrc`
-   and **no objects**. Missing server settings, extensions in public, or any
-   mismatch mean stop for review. Never supply identity settings yourself.
+   Expect `neondb`, `public`, `ep-tiny-moon-bm1e3r19`, `br-bold-block-bm2csgrc`.
+   In this same read-only transaction execute **only** the complete `DO $guard$`
+   through `$guard$;` block from [production-init.sql](production-init.sql),
+   then `ROLLBACK;` whether it succeeds or fails. Never supply identity settings
+   yourself. Stop on any error, missing setting or unexpected result.
+
+   The guard accepts zero dependencies or exactly these two `pg_default_acl`
+   records with automatic (`a`) dependencies on `public`, no extension
+   association, owner and grantor `cloud_admin`, and only `neon_superuser`
+   as grantee. Every privilege must have the grant option:
+
+   - Tables (`r`): DELETE, INSERT, MAINTAIN, SELECT, TRUNCATE, UPDATE.
+   - Sequences (`S`): SELECT, UPDATE, USAGE.
+
+   Do not initialize as `cloud_admin`. A partial pair, different grants or any
+   additional schema object must stop initialization. Do not remove or alter
+   administrative privileges. The initialization transaction repeats this check.
 3. Run `node db/create-production-admin.js --init`. Re-enter the branch ID,
    then supply the direct URL. This runs only `production-init.sql` in one
    transaction. Do not run the SQL through an unverified client. Verify:
@@ -68,9 +89,10 @@ restore or migration.
 
 ## Local validation only
 
-With `initdb` and `pg_ctl` on PATH, run `node --test db/production-setup.check.js`
+With PostgreSQL 18 `initdb` and `pg_ctl` on PATH, run `node --test db/production-setup.check.js`
 as a non-root user. The test starts its own private Unix-socket-only PostgreSQL
-cluster in the working directory, simulates server identity there, compares
+cluster in the working directory, simulates server identity there, tests the
+verified ACL pair, altered privileges and unexpected objects, compares
 the schema with a separate local reference database, tests rollback and
 concurrent bootstrap, then stops and removes the cluster. It does not establish
 whether the hosted server exposes the required identity settings.

@@ -64,8 +64,46 @@ test("fresh schema and admin bootstrap on a private socket-only cluster", async 
   await db.query("CREATE VIEW existing AS SELECT 1 AS x");
   await refused(db);
   await db.query("DROP VIEW existing");
-  await refused(db, sql.replace("COMMIT;", "SELECT 1 / 0; COMMIT;"));
+  const preflight = sql.slice(sql.indexOf("DO $guard$"), sql.indexOf("SET LOCAL search_path"));
+  async function checkPreflight() {
+    await db.query("BEGIN READ ONLY");
+    await db.query(preflight);
+    await db.query("ROLLBACK");
+  }
+  await checkPreflight();
+  await assert.rejects(db.query(sql.replace("COMMIT;", "SELECT 1 / 0; COMMIT;")), /division by zero/);
+  await db.query("ROLLBACK");
+
+  await db.query("CREATE ROLE cloud_admin; CREATE ROLE neon_superuser; CREATE ROLE unexpected");
+  const defaults = "ALTER DEFAULT PRIVILEGES FOR ROLE cloud_admin IN SCHEMA public";
+  const tables = `${defaults} GRANT DELETE, INSERT, MAINTAIN, SELECT, TRUNCATE, UPDATE
+    ON TABLES TO neon_superuser WITH GRANT OPTION`;
+  const sequences = `${defaults} GRANT SELECT, UPDATE, USAGE ON SEQUENCES TO neon_superuser WITH GRANT OPTION`;
+  const guardError = /Unexpected public schema objects or default privileges/;
+  // Each variant runs in the disposable database and rolls back with the rejected guard.
+  for (const [name, setup] of [
+    ["incomplete pair", tables],
+    ["unexpected object", `${tables}; ${sequences}; CREATE VIEW extra AS SELECT 1 AS x`],
+    ["extra ACL", `${tables}; ${sequences}; ${defaults} GRANT EXECUTE ON FUNCTIONS TO unexpected`],
+    ["wrong creator", `${tables}; ${sequences.replace("cloud_admin", "unexpected")}`],
+    ["wrong grantee", `${tables.replace("neon_superuser", "unexpected")}; ${sequences}`],
+    ["extra grantee", `${tables}; ${sequences}; ${defaults} GRANT SELECT ON TABLES TO unexpected`],
+    ["missing privilege", `${tables.replace("MAINTAIN,", "")}; ${sequences}`],
+    ["extra privilege", `${tables.replace("DELETE,", "DELETE, REFERENCES,")}; ${sequences}`],
+    ["missing grant option", `${tables}; ${sequences.replace("WITH GRANT OPTION", "")}`],
+  ]) {
+    await t.test(`refuses ${name}`, async () => {
+      await assert.rejects(db.query(sql.replace("BEGIN;", `BEGIN; ${setup};`)), guardError);
+      await db.query("ROLLBACK");
+    });
+  }
+  await db.query(`${tables}; ${sequences}`);
+  await checkPreflight();
+  const aclSnapshot = "SELECT oid, defaclacl::text FROM pg_default_acl WHERE defaclnamespace='public'::regnamespace ORDER BY oid";
+  const before = await db.query(aclSnapshot);
+  assert.equal(before.rowCount, 2);
   await db.query(sql);
+  assert.deepEqual((await db.query(aclSnapshot)).rows, before.rows);
   await refused(db);
 
   // Build a separate reference DB from the committed development schema.
