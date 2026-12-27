@@ -63,6 +63,14 @@ function submit(body, role = "admin", path = "/42/day-before-confirmation", meth
   });
 }
 
+it("links declined quote notifications to the configured administrator dashboard", async () => {
+  const { sendCancellationReviewToAdmin } = await import("#utils/sms");
+  await sendCancellationReviewToAdmin("+12025550102", ride.phone_number, [ride.id]);
+  const message = new URLSearchParams(provider.mock.calls[0][1].body).get("Body");
+  expect(message).toContain("Unconfirmed ride IDs: 42.");
+  expect(message).toMatch(/https:\/\/marte\.example\/admin$/);
+});
+
 it("ends the customer approval text with a link to the cancellation policy", async () => {
   const { sendRideApprovalSMS } = await import("#utils/sms");
   await sendRideApprovalSMS(ride.phone_number, ride);

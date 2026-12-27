@@ -311,7 +311,7 @@ export function sendCancellationReviewToAdmin(
     : "No unconfirmed request matched this number.";
   return sendSMS(
     adminPhone,
-    `Customer ${customerPhone} replied DECLINE to withdraw their ride request. ${matches} Please review and cancel the correct request in the admin dashboard. No ride was cancelled automatically.`,
+    `Customer ${customerPhone} replied DECLINE to withdraw their ride request. ${matches} No ride was cancelled automatically. Please review and cancel the correct request in the admin dashboard: ${website}/admin`,
   );
 }
 
