@@ -15,6 +15,7 @@ const request = globalThis.fetch;
 const provider = vi.fn();
 const quotePath = "/rides/42/send-price";
 const outbox = "/staging/outbox";
+const dayBefore = "/rides/42/day-before-confirmation";
 const quote = { total_cost: "125.00", quote_version: 0 };
 const base = { id: 42, status: "pending", quote_version: 0, sms_consent_at: new Date(),
   phone_number: "+12025550101", pickup_date: "2099-11-10", pickup_time: "12:00",
@@ -62,15 +63,57 @@ afterEach(async () => {
   expect(provider).not.toHaveBeenCalled();
 });
 
-it("rejects unauthorized quote and outbox operations before touching storage", async () => {
+it("rejects unauthorized quote, day-before and outbox operations before touching storage", async () => {
   await start();
   for (const [role, status] of [["", 401], ["user", 403]]) {
-    for (const [path, body] of [[quotePath, quote], [outbox], [`${outbox}/42/1/open`, {}],
+    for (const [path, body] of [[quotePath, quote], [dayBefore, {}], [outbox], [`${outbox}/42/1/open`, {}],
       [`${outbox}/42/1/retry`, {}], [`${outbox}/preview`, {}]]) {
       expect((await send(path, body, role)).status).toBe(status);
     }
   }
   expect(query).not.toHaveBeenCalled();
+});
+
+it("simulates the day-before itinerary with booking consent and no phone preference, without SMS", async () => {
+  await start();
+  rows({ ...saved, status: "approved" });
+  rows({ id: 101 });
+  const response = await send(dayBefore, {
+    driverName: " Test Driver ", driverPhone: "202-555-0101", vehicleType: "Sedan", plateNumber: "TEST42",
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ success: true, delivery: "simulated" });
+  const [sql, args] = query.mock.calls[1];
+  expect(sql).toContain("INSERT INTO sms_messages");
+  expect(sql).toContain("'simulated'");
+  expect(args).toEqual([42, base.phone_number, "day_before_confirmation", expect.any(String), null, base.phone_number]);
+  for (const line of ["From: Station", "To: Airport", "Quoted fare: $125.00", "Driver: Test Driver",
+    "Driver phone: 202-555-0101", "Vehicle type: Sedan", "License plate: TEST42"]) {
+    expect(args[3]).toContain(line);
+  }
+  expect(provider).not.toHaveBeenCalled();
+});
+
+it.each([{ sms_consent_at: null }, { sms_disabled: true }, { status: "cancelled" }])(
+  "blocks ineligible staging day-before requests before insertion: %o", async change => {
+    await start();
+    rows({ ...saved, status: "approved", ...change });
+    expect((await send(dayBefore, {})).status).toBe(409);
+    expect(query).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("does not report a simulation when a current opt-out prevents insertion", async () => {
+  await start();
+  rows({ ...saved, status: "approved" });
+  rows();
+  const response = await send(dayBefore, {});
+  expect(response.status).toBe(409);
+  expect(await response.json()).not.toHaveProperty("delivery");
+  const [sql] = query.mock.calls[1];
+  expect(sql).toContain("SELECT opted_in FROM sms_opt_status");
+  expect(sql).toContain("IS NOT FALSE");
+  expect(sql).toContain("status = 'approved'");
 });
 
 it("does not mount any outbox endpoint outside staging, even for admins", async () => {

@@ -21,12 +21,14 @@ export async function simulateMessage(ride, type, preview, recipient = ride.phon
      SELECT id, $2, 'outbound', $3, $4, 'simulated', $5 FROM rides
      WHERE id = $1 AND NOT sms_disabled AND sms_consent_at IS NOT NULL
        AND phone_number = $6 AND (${latestPreference("$6")}) IS NOT FALSE
+       AND ($3::text <> 'day_before_confirmation' OR status = 'approved')
        AND ($5::integer IS NULL OR
          (quote_version = $5 AND status = 'price_pending' AND square_card_id IS NULL
           AND quoted_at > now() - interval '7 days'))
      ON CONFLICT (ride_id, quote_version) DO NOTHING RETURNING id`,
     [ride.id, recipient, type, preview, version, ride.phone_number],
   );
+  if (type === "day_before_confirmation") return result.rowCount === 1;
   if (!result.rowCount && (version == null || !(await hasSimulatedQuote(ride)))) {
     throw new Error("Message no longer eligible.");
   }

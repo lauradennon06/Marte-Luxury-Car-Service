@@ -17,6 +17,7 @@ import {
 } from "#db/queries/rides";
 import {
   sendRideApprovalSMS,
+  dayBeforeMessage,
   sendDayBeforeSMS,
   sendRideReviewSMS,
   sendPaymentReminderSMS,
@@ -60,11 +61,22 @@ router.post("/:id/day-before-confirmation", requireUser, async (req, res) => {
   if (ride.status !== "approved") {
     return res.status(409).json({ error: "Only approved rides can receive a day-before confirmation." });
   }
+  const details = [driverName.trim(), driverPhone.trim(), plateNumber.trim(), vehicleType.trim()];
+  if (isStaging) {
+    if (!ride.sms_consent_at) {
+      return res.status(409).json({ error: "Not simulated: this booking has no recorded SMS consent." });
+    }
+    const recorded = await simulateMessage(ride, "day_before_confirmation", dayBeforeMessage(ride, ...details));
+    if (!recorded) {
+      return res.status(409).json({ error: "Not simulated: check the booking status and current SMS preferences." });
+    }
+    return res.json({ success: true, delivery: "simulated" });
+  }
   if (!(await isOptedIn(ride.phone_number))) {
     return res.status(409).json({ error: "Not sent: this number has no current SMS opt-in." });
   }
   try {
-    await sendDayBeforeSMS(ride, driverName.trim(), driverPhone.trim(), plateNumber.trim(), vehicleType.trim());
+    await sendDayBeforeSMS(ride, ...details);
   } catch (err) {
     console.error("Day-before SMS failed.");
     return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });

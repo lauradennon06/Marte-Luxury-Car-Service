@@ -36,6 +36,8 @@ bookings do not require a card. The general status endpoint cannot set
 In staging, approving a booking and recording its `booking_confirmed` simulation
 share one transaction. Already-approved rides are not notified again. No-text
 bookings, missing booking consent and SMS opt-outs suppress the message only.
+For approved rides, the staging day-before form applies the same SMS eligibility
+rules and records `day_before_confirmation` in the outbox without contacting Twilio.
 
 For a future authorized test only, use the backend staging project's environment
 tracking `staging`, not a live project. Require `APP_ENV=staging`, `SQUARE_ENV=sandbox`,

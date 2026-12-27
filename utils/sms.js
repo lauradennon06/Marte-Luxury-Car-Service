@@ -185,23 +185,20 @@ export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   }
 }
 
-export async function sendDayBeforeSMS(
+export function dayBeforeMessage(
   ride,
   driverName,
   driverPhone,
   plateNumber,
   vehicleType,
 ) {
-  if (!twilioConfigured) {
-    throw new Error("Twilio is not configured for day-before confirmations");
-  }
   const driverAndVehicle = [
     ...(driverName ? [`Driver: ${driverName}`] : []),
     ...(driverPhone ? [`Driver phone: ${driverPhone}`] : []),
     ...(vehicleType ? [`Vehicle type: ${vehicleType}`] : []),
     ...(plateNumber ? [`License plate: ${plateNumber}`] : []),
   ];
-  const message = [
+  return [
     "Marte Luxury Car Service: Final ride confirmation",
     "",
     ...confirmedRideLines(ride),
@@ -209,7 +206,13 @@ export async function sendDayBeforeSMS(
     "",
     "For changes, call +1 (914) 906-5308.",
   ].join("\n");
-  return sendSMS(ride.phone_number, message);
+}
+
+export async function sendDayBeforeSMS(ride, driverName, driverPhone, plateNumber, vehicleType) {
+  if (!twilioConfigured) {
+    throw new Error("Twilio is not configured for day-before confirmations");
+  }
+  return sendSMS(ride.phone_number, dayBeforeMessage(ride, driverName, driverPhone, plateNumber, vehicleType));
 }
 
 export async function sendRideReviewSMS(customerPhone, reviewUrl) {
