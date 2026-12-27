@@ -161,7 +161,7 @@ export async function updateRideStatus(rideId, status) {
     throw new Error(`Invalid status: ${status}`);
   }
 
-  const result = await client.query(
+  const result = await client.mutateRide(rideId,
     `UPDATE rides 
      SET status = $1, updated_at = CURRENT_TIMESTAMP
      WHERE id = $2
@@ -174,7 +174,7 @@ export async function updateRideStatus(rideId, status) {
 
 // Compare-and-swap prevents a stale dashboard from replacing a newer quote.
 export async function saveQuote(ride, amount) {
-  const result = await client.query(
+  const result = await client.mutateRide(ride.id,
     `UPDATE rides SET total_cost = $1, status = 'price_pending',
        quote_version = quote_version + 1, quoted_at = now(),
        payment_link_sent_at = NULL, updated_at = now()
@@ -196,7 +196,7 @@ export async function updatePaidStatus(rideId, paid_status) {
     throw new Error(`Invalid paid status: ${paid_status}`);
   }
 
-  const result = await client.query(
+  const result = await client.mutateRide(rideId,
     `UPDATE rides 
      SET paid_status = $1, updated_at = CURRENT_TIMESTAMP
      WHERE id = $2
@@ -232,7 +232,7 @@ export async function updateRide(rideId, userId, updates) {
     throw new Error("Ride not found or cannot be updated");
   }
 
-  const result = await client.query(
+  const result = await client.mutateRide(rideId,
     `UPDATE rides 
      SET first_name = COALESCE($1, first_name),
          last_name = COALESCE($2, last_name),
@@ -245,7 +245,7 @@ export async function updateRide(rideId, userId, updates) {
          num_passengers = COALESCE($9, num_passengers),
          special_requests = COALESCE($10, special_requests),
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $11
+     WHERE id = $11 AND user_id = $12 AND status = 'pending'
      RETURNING *`,
     [
       first_name,
@@ -259,6 +259,7 @@ export async function updateRide(rideId, userId, updates) {
       num_passengers,
       special_requests,
       rideId,
+      userId,
     ],
   );
 
@@ -289,7 +290,7 @@ export async function updateRideAdmin(rideId, updates) {
     throw new Error("Ride not found");
   }
 
-  const result = await client.query(
+  const result = await client.mutateRide(rideId,
     `UPDATE rides 
      SET first_name = COALESCE($1, first_name),
          last_name = COALESCE($2, last_name),
@@ -302,6 +303,7 @@ export async function updateRideAdmin(rideId, updates) {
          num_passengers = COALESCE($9, num_passengers),
          special_requests = COALESCE($10, special_requests),
          sms_consent_at = CASE WHEN $3 IS NULL OR $3 = phone_number THEN sms_consent_at END,
+         quoted_at = CASE WHEN $3 IS NULL OR $3 = phone_number THEN quoted_at END,
          quote_version = CASE WHEN $3 IS NOT NULL AND $3 <> phone_number
                               THEN quote_version + 1 ELSE quote_version END,
          flight_information = NULLIF(COALESCE($12, flight_information), ''),
@@ -352,7 +354,7 @@ export async function deleteRide(rideId, userId, userRole) {
     params = [rideId, userId];
   }
 
-  const result = await client.query(query, params);
+  const result = await client.mutateRide(rideId, query, params, { deleting: true });
 
   if (result.rows.length === 0) {
     throw new Error("Ride not found or cannot be deleted");

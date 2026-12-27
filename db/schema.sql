@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS sandbox_card_acceptance;
 DROP TABLE IF EXISTS sms_messages;
 DROP TABLE IF EXISTS rides;
 DROP TABLE IF EXISTS users;
@@ -51,3 +52,4 @@ CREATE TABLE rides (
 \ir migrations/008_hourly_rides.sql
 \ir migrations/009_ride_service_type.sql
 \ir migrations/010_quote_delivery.sql
+\ir migrations/011_sandbox_card_acceptance.sql

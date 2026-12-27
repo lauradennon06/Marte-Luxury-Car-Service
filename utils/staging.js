@@ -4,6 +4,7 @@ export const stagingOrigin = "https://marte-luxury-frontend-staging.vercel.app";
 
 const database = URL.parse(process.env.DATABASE_URL);
 export const isStaging =
+  process.env.STAGING_SQUARE_MODE === "sandbox_cards" ||
   process.env.APP_ENV === "staging" ||
   process.env.VERCEL_GIT_COMMIT_REF === "staging" ||
   process.env.VERCEL_PROJECT_PRODUCTION_URL === "marte-backend-staging.vercel.app" ||
@@ -18,3 +19,16 @@ if (isStaging && (
 )) {
   throw new Error("Expected the pooled Neon staging database. Startup cancelled.");
 }
+
+const env = process.env;
+export const sandboxCards = isStaging && database.pathname === "/neondb" &&
+  env.APP_ENV === "staging" && env.SQUARE_ENV === "sandbox" &&
+  env.STAGING_SQUARE_MODE === "sandbox_cards" &&
+  (!env.VERCEL || (env.VERCEL_ENV === "production" &&
+    env.VERCEL_GIT_COMMIT_REF === "staging" &&
+    env.VERCEL_PROJECT_PRODUCTION_URL === "marte-backend-staging.vercel.app")) &&
+  !env.SQUARE_APPLICATION_ID && !env.SQUARE_LOCATION_ID && !env.SQUARE_ACCESS_TOKEN &&
+  /^sandbox-sq0idb-[\w-]+$/.test(env.SQUARE_SANDBOX_APPLICATION_ID ?? "") &&
+  /^[A-Z0-9]+$/.test(env.SQUARE_SANDBOX_LOCATION_ID ?? "") &&
+  /^\S+$/.test(env.SQUARE_SANDBOX_ACCESS_TOKEN ?? "") &&
+  Boolean(env.JWT_SECRET?.trim());

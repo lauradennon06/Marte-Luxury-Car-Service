@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { isStaging } from "#utils/staging";
+import sandboxRouter from "#api/sandboxCards";
 import requireBody from "#middleware/requireBody";
 import { getRideById } from "#db/queries/rides";
 import { saveRideCard } from "#db/queries/payments";
@@ -12,6 +13,7 @@ import {
 import { sendCardOnFileConfirmationToAdmin } from "#utils/sms";
 
 const router = Router();
+if (isStaging) router.use(sandboxRouter);
 
 router.use((req, res, next) => {
   if (isStaging) return res.status(503).json({ error: "Payments disabled in staging." });
@@ -130,12 +132,11 @@ router.post(
           rideId: ride.id,
           cardholderName: `${ride.first_name} ${ride.last_name}`,
         });
-      } catch (squareErr) {
+      } catch {
         console.error("Square save card failed.");
-        const detail = squareErr.errors?.[0]?.detail;
         return res.status(400).json({
           success: false,
-          error: detail || "We couldn't save that card. Please check the details or try another card.",
+          error: "We couldn't save that card. Please check the details or try another card.",
         });
       }
 

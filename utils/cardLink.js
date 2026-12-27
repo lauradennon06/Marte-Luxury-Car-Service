@@ -2,6 +2,7 @@ import jwt from "jsonwebtoken";
 import { isStaging, stagingOrigin } from "#utils/staging";
 
 const PURPOSE = "save-card";
+const acceptancePurpose = "sandbox-save-card";
 const lifetime = 7 * 24 * 60 * 60;
 
 // Derived secret so a card link can never be used as a login token (and vice versa)
@@ -12,6 +13,35 @@ function secret() {
 
 export function quoteExpired(ride) {
   return !ride.quoted_at || !(new Date(ride.quoted_at).getTime() + lifetime * 1000 > Date.now());
+}
+
+export function acceptsCard(ride) {
+  return isStaging && ride?.status === "price_pending" && ride.paid_status === "unpaid" &&
+    !ride.square_card_id && !ride.square_customer_id && ride.quote_version > 0 &&
+    Number(ride.total_cost) > 0 && !quoteExpired(ride);
+}
+
+export function customerLink(ride) {
+  if (!acceptsCard(ride)) throw new Error("Quote unavailable");
+  const token = jwt.sign({
+    purpose: acceptancePurpose, rideId: ride.id, amount: Number(ride.total_cost).toFixed(2),
+    version: ride.quote_version, iat: Math.floor(new Date(ride.quoted_at).getTime() / 1000),
+  }, `${secret()}:${acceptancePurpose}`, { expiresIn: lifetime });
+  return `${stagingOrigin}/save-card#customer=${token}`;
+}
+
+export function verifyCustomerLink(token) {
+  if (!isStaging || typeof token !== "string") return null;
+  try {
+    const link = jwt.verify(token, `${secret()}:${acceptancePurpose}`, { algorithms: ["HS256"] });
+    if (link.purpose !== acceptancePurpose || !Number.isSafeInteger(link.rideId) ||
+        !Number.isSafeInteger(link.version) || link.version < 1 ||
+        !Number.isSafeInteger(link.iat) || link.exp !== link.iat + lifetime ||
+        !/^\d{1,8}\.\d{2}$/.test(link.amount)) return null;
+    return link;
+  } catch {
+    return null;
+  }
 }
 
 /** Signed, expiring token embedded in the "Save your card" link. Bound to one ride and quote amount. */

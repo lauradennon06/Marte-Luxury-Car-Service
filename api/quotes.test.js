@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const query = vi.fn();
-vi.mock("#db/client", () => ({ default: { query } }));
+vi.mock("#db/client", () => ({ default: { query, mutateRide: (_id, ...args) => query(...args) } }));
 vi.mock("#middleware/getUserFromToken", () => ({
   default(req, res, next) {
     if (req.get("test-role")) req.user = { id: 1, role: req.get("test-role") };

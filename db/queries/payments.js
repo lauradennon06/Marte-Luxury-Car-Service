@@ -2,7 +2,7 @@ import db from "#db/client";
 
 /** Record when the card-on-file link was texted to the customer */
 export async function markCardLinkSent(rideId, version) {
-  const result = await db.query(
+  const result = await db.mutateRide(rideId,
     "UPDATE rides SET payment_link_sent_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND quote_version = $2 RETURNING *",
     [rideId, version],
   );
@@ -14,7 +14,7 @@ export async function markCardLinkSent(rideId, version) {
  * Only succeeds while the ride is still awaiting a card (single use).
  */
 export async function saveRideCard(rideId, { customerId, cardId, brand, last4, version }) {
-  const result = await db.query(
+  const result = await db.mutateRide(rideId,
     `UPDATE rides
      SET square_customer_id = $1,
          square_card_id = $2,

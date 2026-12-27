@@ -8,7 +8,8 @@ as well as routes to register and login.
 ### Local staging login (Node 22.3+)
 
 From the backend directory run `env -i PATH="$PATH" node staging.js` on macOS/Linux.
-Only `DATABASE_URL` and optional `JWT_SECRET` are read from the ignored `.env.staging`.
+The launcher reads `DATABASE_URL`, optional `JWT_SECRET` and only explicitly opted-in
+Sandbox settings from the ignored `.env.staging`. It does not load `.env`.
 The launcher requires the exact staging pooler, binds to `127.0.0.1:3000`, and
 generates an in-memory signing key if absent (log in again after a restart).
 Do not use `npm start` or `npm run dev` for staging: they load `.env`.
@@ -16,10 +17,91 @@ In the frontend directory run `VITE_API=http://127.0.0.1:3000 npm run dev -- --h
 and open `http://127.0.0.1:5173/login`.
 
 Staging is identified by `APP_ENV=staging`, the staging Git ref on Vercel,
-the staging project domain, or the staging database hostname. It blocks payment
-routes and SMS delivery, including TwiML replies, even with provider credentials.
+the staging project domain, or the staging database hostname. Payments and SMS
+delivery (including TwiML replies) stay blocked even with provider credentials.
 The pooled Neon client uses a transaction-local 12-second statement timeout
-and a 15-second driver timeout per query. No schema changes are necessary.
+and a 15-second driver timeout per query.
+
+### Phase 2A: Sandbox card storage (off by default)
+
+Do not deploy this backend to staging until [011](db/migrations/011_sandbox_card_acceptance.sql)
+has been separately approved, applied after 010 and verified. Even with storage off,
+the outbox and staging ride mutations consult the operation table. Never run the
+destructive fresh-install schema on an existing database. The migration adds an
+empty table and indexes; it does not backfill rides. Acceptance history restricts
+ride deletion, including through user deletion. Manual approval and no-text
+bookings do not require a card. The general status endpoint cannot set
+`customer_confirmed`.
+
+For a future authorized test only, use the backend staging project's environment
+tracking `staging`, not a live project. Require `APP_ENV=staging`, `SQUARE_ENV=sandbox`,
+`STAGING_SQUARE_MODE=sandbox_cards`, `SQUARE_SANDBOX_APPLICATION_ID`,
+`SQUARE_SANDBOX_LOCATION_ID`, `SQUARE_SANDBOX_ACCESS_TOKEN`, the existing stable
+staging `JWT_SECRET`, exact pooled staging `DATABASE_URL` for `neondb`, and the
+hosted staging `CORS_ORIGIN`. Do not mix in generic Square settings. Do not put
+secrets in Vite, Git, shell arguments or test reports. Vercel must expose its
+project domain, environment and Git ref system variables. Preview deployments
+remain blocked. The browser action is hosted staging only; local automated tests
+must mock provider networking. On the staging backend configure a Vercel Firewall
+`@vercel/firewall` rate limit ID `sandbox-cards` (20 requests per IP per 60 seconds,
+deny). All three public POST routes share it, including invalid links. Missing rules
+or unavailable checks block access. The loopback launcher does not use Vercel.
+
+Only the dedicated Sandbox client can validate token/application and active
+merchant location, create a synthetic customer, store a card or look up a card.
+The customer is operation-specific, not matched by phone. Check these capabilities
+against Sandbox before acceptance testing; configuration validation failure blocks
+new storage. Use synthetic bookings and Square test cards only. No payment,
+refund, invoice, webhook or SMS delivery is part of acceptance. Never log request
+bodies, provider payloads, credentials or URLs containing link material.
+
+#### Recovery runbook
+
+The admin outbox lists active attempts. A customer with a valid customer link can
+check the read-only POST `/payments/card-result` (link in JSON body only). A lost
+response is not a decline. If the link expired, contact an administrator.
+
+1. Refresh the outbox. Check the ride and version; do not create a replacement quote.
+   Ride mutations lock the ride before inspecting the operation, even when Sandbox is off.
+2. For an interrupted `reserved`, `customer_pending` or `customer_ready` operation,
+   wait at least 90 seconds after the last transition. **Close interrupted pre-card
+   attempt** requires an exact, unique Square customer reference match if creation
+   was uncertain (including `reconciliation_required` without a customer). Empty,
+   paginated or ambiguous results stay locked; verify with Square support. Closure
+   fences the old worker. Reopen the current link and tokenize anew; a new attempt
+   on the same quote reuses the verified customer, including after a card decline.
+3. For `card_pending` (after 90 seconds) or `reconciliation_required` with a customer, **Reconcile Sandbox card**
+   only reads Square by stored customer and operation reference. Exactly one enabled,
+   matching card allows atomic local completion and simulated notices. A repeated
+   reconciliation cannot issue a card or repeat the completion notices. No raw
+   source token is retained or replayed. A timeout, missing card or empty search
+   does NOT prove rejection. Never unlock based on age.
+4. If still unresolved, stop submissions, ensure the original worker has terminated,
+   check the correct Sandbox merchant and request history with Square support using
+   the operation reference and persisted idempotency key. If a card exists, resolve
+   any identity discrepancy and reconcile. Only after authoritative confirmation
+   that the exact request did not and cannot create a card, obtain separate approval
+   for an audited operator transaction: lock the ride first, then the exact operation;
+   verify unchanged version, amount, unpaid status, no saved card and the pending
+   state, then conditionally mark that one operation failed. Require one affected
+   row or roll back. Retain history. There is no customer or admin force-unlock API.
+
+#### Emergency disablement and compatibility
+
+Remove `STAGING_SQUARE_MODE` and redeploy the staging backend. Environment changes
+do not update old Vercel deployments or in-flight functions. Restrict/remove all
+older deployment URLs and aliases, including any pre-011 backend that can mutate
+rides without the reservation guard. For immediate containment revoke the dedicated
+Sandbox token at Square, stop new traffic, and review outstanding operations. Do
+not roll back to an unguarded writer with outstanding attempts. Re-enable only
+under separate approval for recovery. Do not drop the table or reset rides.
+
+011 and these Sandbox operations are staging-specific. The non-staging legacy
+card workflow does not gain Sandbox recovery guarantees. Before any live rollout,
+review the narrowed customer projections, status restriction, authorization wording,
+legacy link compatibility, retention/deletion rules, and implement separately
+approved production-safe operation storage and recovery. Never reuse Sandbox IDs,
+keys or data in production.
 
 The separate seed script requires `SEED_ADMIN_PASSWORD` at runtime and has no
 default password. Do not run it for an existing staging account.

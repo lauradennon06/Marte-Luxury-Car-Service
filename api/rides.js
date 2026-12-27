@@ -328,7 +328,7 @@ router.get("/", requireUser, async (req, res, next) => {
       rides = await getAllRides(filters);
     } else {
       // Regular users see only their own rides
-      rides = await getRidesByUserId(req.user.id);
+      rides = (await getRidesByUserId(req.user.id)).map(publicRide);
     }
 
     res.json({ success: true, data: rides, stagingOutbox: isStaging && req.user.role === "admin" });
@@ -377,7 +377,7 @@ router.get("/:id", requireUser, async (req, res, next) => {
       return res.status(403).json({ success: false, error: "Unauthorized" });
     }
 
-    res.json({ success: true, data: ride });
+    res.json({ success: true, data: req.user.role === "admin" ? ride : publicRide(ride) });
   } catch (err) {
     next(err);
   }
@@ -396,6 +396,9 @@ router.patch(
       }
 
       const { status } = req.body;
+      if (status === "customer_confirmed") {
+        return res.status(409).json({ error: "Customer confirmation requires completed card acceptance." });
+      }
       const rideId = req.params.id;
 
       // Get ride details before updating (for SMS)
@@ -555,7 +558,8 @@ router.patch("/:id", requireUser, async (req, res, next) => {
       });
     }
 
-    res.json({ success: true, data: updatedRide });
+    if (!updatedRide) return res.status(409).json({ error: "Ride changed. Refresh before editing." });
+    res.json({ success: true, data: req.user.role === "admin" ? updatedRide : publicRide(updatedRide) });
   } catch (err) {
     next(err);
   }

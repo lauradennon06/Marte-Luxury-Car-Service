@@ -7,6 +7,8 @@ const ERRORS = {
 /** Uses PostgreSQL error codes to send slightly better error messages */
 export default function handlePostgresErrors(err, req, res, next) {
   switch (err.code) {
+    case "ACCEPTANCE_CONFLICT":
+      return res.status(409).json({ error: "Card acceptance is processing or this ride has protected acceptance history." });
     case ERRORS.INVALID_TYPE:
       return res.status(400).send("Invalid input.");
     case ERRORS.FOREIGN_KEY_VIOLATION:
