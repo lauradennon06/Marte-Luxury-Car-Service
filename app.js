@@ -2,12 +2,12 @@ import express from "express";
 const app = express();
 export default app;
 
-import usersRouter from "#api/users";
-import outboxRouter from "#api/outbox";
+import usersRouter from "#routes/users";
+import outboxRouter from "#routes/outbox";
 import { isStaging, productionReady } from "#utils/staging";
-import ridesRouter from "#api/rides";
-import paymentsRouter from "#api/payments";
-import webhooksRouter from "#api/webhooks";
+import ridesRouter from "#routes/rides";
+import paymentsRouter from "#routes/payments";
+import webhooksRouter from "#routes/webhooks";
 import getUserFromToken from "#middleware/getUserFromToken";
 import handlePostgresErrors from "#middleware/handlePostgresErrors";
 import cors from "cors";

@@ -79,7 +79,7 @@ The app does not create invoices, charge cards or synchronize payments.
 
 In a clean disposable source copy with installed dependencies, no env files,
 no provider credentials, and local PostgreSQL tools on PATH, omit the repository
-Vitest config (it loads `.env`). Run `TEST_LOCAL_POSTGRES=1 node_modules/.bin/vitest run api`
+Vitest config (it loads `.env`). Run `TEST_LOCAL_POSTGRES=1 node_modules/.bin/vitest run routes`
 and `node --test db/production-setup.check.js` as a non-root user. Both database
 checks use private disposable socket-only clusters; provider requests are mocked.
 For existing staging setup and recovery see the [README](README.md).

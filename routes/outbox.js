@@ -5,7 +5,7 @@ import { getSmsPreference, hasSimulatedQuote, listSimulatedMessages, simulateQuo
 import { acceptsCard, buildCardLinkUrl, createCardLinkToken, customerLink, matchesQuote, quoteExpired, verifyCardLinkToken } from "#utils/cardLink";
 import { sandboxCards } from "#utils/staging";
 import { pendingAcceptances } from "#db/queries/acceptance";
-import { recoveryRouter } from "#api/recovery";
+import { recoveryRouter } from "#routes/recovery";
 
 const router = Router();
 router.use(requireUser, (req, res, next) => {

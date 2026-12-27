@@ -5,7 +5,7 @@ import { acceptanceResult, advance, finalize, reserve } from "#db/queries/accept
 import { acceptsCard, matchesQuote, verifyCustomerLink } from "#utils/cardLink";
 import { getWebPaymentsConfig, verifiedSquare } from "#utils/square";
 import { cardsEnabled, isStaging, productionCards } from "#utils/staging";
-import { recoveryRouter } from "#api/recovery";
+import { recoveryRouter } from "#routes/recovery";
 
 const router = Router();
 const unavailable = "Card storage is unavailable.";

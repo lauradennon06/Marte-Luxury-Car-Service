@@ -5,6 +5,13 @@ as well as routes to register and login.
 
 ## Usage
 
+### Vercel deployment
+
+Vercel detects the default Express export in `app.js` as one function.
+Keep internal routers and their tests in `routes/`, not Vercel's reserved
+root `api/` directory. Express mount paths in `app.js` define the public URLs.
+`server.js` starts the local listener.
+
 ### Local staging login (Node 22.3+)
 
 From the backend directory run `env -i PATH="$PATH" node staging.js` on macOS/Linux.
