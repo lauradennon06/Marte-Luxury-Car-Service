@@ -33,6 +33,10 @@ ride deletion, including through user deletion. Manual approval and no-text
 bookings do not require a card. The general status endpoint cannot set
 `customer_confirmed`.
 
+In staging, approving a booking and recording its `booking_confirmed` simulation
+share one transaction. Already-approved rides are not notified again. No-text
+bookings, missing booking consent and SMS opt-outs suppress the message only.
+
 For a future authorized test only, use the backend staging project's environment
 tracking `staging`, not a live project. Require `APP_ENV=staging`, `SQUARE_ENV=sandbox`,
 `STAGING_SQUARE_MODE=sandbox_cards`, `SQUARE_SANDBOX_APPLICATION_ID`,

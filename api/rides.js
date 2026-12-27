@@ -415,7 +415,7 @@ router.patch(
       if (updatedRide.sms_disabled) return res.json({ success: true, data: updatedRide });
 
       // Send SMS based on status change
-      if (status === "approved") {
+      if (status === "approved" && !isStaging) {
         try {
           await sendRideApprovalSMS(rideDetails.phone_number, rideDetails);
         } catch (smsErr) {

@@ -159,23 +159,26 @@ function confirmedRideLines(ride) {
   ];
 }
 
+export function rideApprovalMessage(rideDetails) {
+  return [
+    "Your ride is now confirmed!",
+    "",
+    ...confirmedRideLines(rideDetails),
+    "",
+    "We will send your driver details and final confirmation the day before your ride.",
+    "",
+    "Need to make a change?",
+    "Call +1 (914) 906-5308",
+    "Email info@marteluxurycarservice.com",
+    "",
+    "Please review the cancellation policy in our Terms of Service:",
+    `${website}/terms`,
+  ].join("\n");
+}
+
 export async function sendRideApprovalSMS(customerPhone, rideDetails) {
   try {
-    const message = [
-      "Your ride is now confirmed!",
-      "",
-      ...confirmedRideLines(rideDetails),
-      "",
-      "We will send your driver details and final confirmation the day before your ride.",
-      "",
-      "Need to make a change?",
-      "Call +1 (914) 906-5308",
-      "Email info@marteluxurycarservice.com",
-      "",
-      "Please review the cancellation policy in our Terms of Service:",
-      `${website}/terms`,
-    ].join("\n");
-    return await sendSMS(customerPhone, message);
+    return await sendSMS(customerPhone, rideApprovalMessage(rideDetails));
   } catch (error) {
     console.error("❌ Error sending approval SMS.");
     throw error;

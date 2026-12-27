@@ -1,5 +1,6 @@
 import client from "#db/client";
 import { latestPreference } from "#db/queries/smsOptStatus";
+import { rideApprovalMessage } from "#utils/sms";
 
 // Create a new ride request
 export async function createRide(userId, rideData, quote = null) {
@@ -146,6 +147,16 @@ export async function getAllRides(filters = {}) {
   return result.rows;
 }
 
+async function simulateBookingConfirmation(tx, ride) {
+  if (ride.sms_disabled || !ride.sms_consent_at) return;
+  await tx.query(
+    `INSERT INTO sms_messages (ride_id, phone_number, direction, message_type, body, status)
+     SELECT $1, $2, 'outbound', 'booking_confirmed', $3, 'simulated'
+     WHERE (${latestPreference("$2")}) IS NOT FALSE`,
+    [ride.id, ride.phone_number, rideApprovalMessage(ride)],
+  );
+}
+
 // Update ride status (admin only)
 export async function updateRideStatus(rideId, status) {
   const validStatuses = [
@@ -167,6 +178,7 @@ export async function updateRideStatus(rideId, status) {
      WHERE id = $2
      RETURNING *`,
     [status, rideId],
+    { onStatusChange: status === "approved" ? simulateBookingConfirmation : undefined },
   );
 
   return result.rows[0];

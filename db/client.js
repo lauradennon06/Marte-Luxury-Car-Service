@@ -54,7 +54,7 @@ async function lockRide(client, id) {
   return rows[0];
 }
 
-async function mutateRide(id, sql, values, { deleting = false } = {}) {
+async function mutateRide(id, sql, values, { deleting = false, onStatusChange } = {}) {
   if (!isStaging) return query(sql, values);
   return transaction(async client => {
     const before = await lockRide(client, id);
@@ -66,6 +66,9 @@ async function mutateRide(id, sql, values, { deleting = false } = {}) {
     if (rowCount) throw Object.assign(new Error("Acceptance conflict"), { code: "ACCEPTANCE_CONFLICT" });
     const result = await client.query(sql, values);
     const after = result.rows[0];
+    if (onStatusChange && before && after && before.status !== after.status) {
+      await onStatusChange(client, after);
+    }
     if (!deleting && before?.quoted_at && after && before.quote_version === after.quote_version &&
         after.quote_version > 0 && !before.square_card_id &&
         (before.status !== after.status || before.paid_status !== after.paid_status ||

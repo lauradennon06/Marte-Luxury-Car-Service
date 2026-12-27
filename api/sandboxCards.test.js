@@ -69,14 +69,21 @@ async function checkout() {
         }
         return rows({ ...op });
       }
+      if (/UPDATE rides\s+SET status =/.test(sql)) {
+        ride.status = args[0];
+        return rows({ ...ride });
+      }
       if (sql.includes("UPDATE rides SET square_customer_id")) {
         if (ride.quote_version !== args[6] || ride.total_cost !== args[7]) return rows();
         Object.assign(ride, { status: "customer_confirmed", square_customer_id: args[0], square_card_id: args[1] });
         return rows(ride);
       }
       if (sql.includes("INSERT INTO sms_messages")) {
-        if (sql.includes("quote_accepted") && failNotice) throw Error("mock rollback");
-        if (sql.includes("admin_card_saved") || !optedOut) messages.push(args.at(-1));
+        if (failNotice && /quote_accepted|booking_confirmed/.test(sql)) throw Error("mock rollback");
+        if (optedOut && sql.includes("SELECT opted_in")) return rows();
+        if (sql.includes("'booking_confirmed'")) {
+          messages.push({ type: "booking_confirmed", rideId: args[0], recipient: args[1], body: args[2] });
+        } else messages.push(args.at(-1));
         return rows();
       }
       throw Error("Unexpected mock query");
@@ -255,6 +262,50 @@ it("confirms once, stays unpaid, hides references and returns a read-only interr
     expect(await response.text()).not.toMatch(/square_|private|card_|phone_number/);
   }
   expect(square.cardsApi.createCard).toHaveBeenCalledTimes(1);
+});
+
+const approve = () => send("/rides/2/status", { status: "approved" }, "admin", "PATCH");
+
+it("simulates one booking confirmation for concurrent and repeated approvals without sending SMS", async () => {
+  await start();
+  Object.assign(ride, { first_name: "Test", last_name: "Rider", pickup_date: "2030-01-15",
+    pickup_time: "11:00", dropoff_location: "Station", num_passengers: 2 });
+  expect((await send(save, submit())).status).toBe(200);
+  const approvals = await Promise.all([approve(), approve(), approve()]);
+  expect(approvals.map(r => r.status)).toEqual([200, 200, 200]);
+  expect((await approve()).status).toBe(200);
+  expect(ride).toMatchObject({ status: "approved", paid_status: "unpaid", square_card_id: "stored" });
+  expect(messages).toHaveLength(3);
+  expect(messages[2]).toMatchObject({ type: "booking_confirmed", rideId: ride.id, recipient: ride.phone_number });
+  expect(messages[2].body).toContain("Your ride is now confirmed!");
+  expect(messages[2].body).toContain("Quoted fare: $175.00");
+  expect(messages[2].body).toMatch(/https:\/\/marte-luxury-frontend-staging\.vercel\.app\/terms$/);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it.each(["missing consent", "opted out", "no texts"])("approves silently for %s", async preference => {
+  await start();
+  ride.status = "customer_confirmed";
+  ride.square_card_id = "stored";
+  if (preference === "missing consent") ride.sms_consent_at = null;
+  if (preference === "opted out") optedOut = true;
+  if (preference === "no texts") ride.sms_disabled = true;
+  expect((await approve()).status).toBe(200);
+  expect(ride.status).toBe("approved");
+  expect(messages).toHaveLength(0);
+});
+
+it("rolls back staging approval on outbox failure and permits a single retry", async () => {
+  await start();
+  ride.status = "customer_confirmed";
+  ride.square_card_id = "stored";
+  failNotice = true;
+  expect((await approve()).status).toBe(500);
+  expect(ride.status).toBe("customer_confirmed");
+  expect(messages).toHaveLength(0);
+  failNotice = false;
+  expect((await approve()).status).toBe(200);
+  expect(messages).toHaveLength(1);
 });
 
 it("accepts after SMS opt-out and suppresses only the customer notification", async () => {
