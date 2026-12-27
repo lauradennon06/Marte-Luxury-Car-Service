@@ -5,6 +5,25 @@ as well as routes to register and login.
 
 ## Usage
 
+### Local staging login (Node 22.3+)
+
+From the backend directory run `env -i PATH="$PATH" node staging.js` on macOS/Linux.
+Only `DATABASE_URL` and optional `JWT_SECRET` are read from the ignored `.env.staging`.
+The launcher requires the exact staging pooler, binds to `127.0.0.1:3000`, and
+generates an in-memory signing key if absent (log in again after a restart).
+Do not use `npm start` or `npm run dev` for staging: they load `.env`.
+In the frontend directory run `VITE_API=http://127.0.0.1:3000 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort`
+and open `http://127.0.0.1:5173/login`.
+
+Staging is identified by `APP_ENV=staging`, the staging Git ref on Vercel,
+the staging project domain, or the staging database hostname. It blocks payment
+routes and SMS delivery, including TwiML replies, even with provider credentials.
+The pooled Neon client uses a transaction-local 12-second statement timeout
+and a 15-second driver timeout per query. No schema changes are necessary.
+
+The separate seed script requires `SEED_ADMIN_PASSWORD` at runtime and has no
+default password. Do not run it for an existing staging account.
+
 For an existing local database, run `psql -d martedb -v ON_ERROR_STOP=1 -f db/migrations/006_ride_details.sql -f db/migrations/007_ride_vehicle.sql` before deploying the updated ride forms. Do not reset the database. Public requests and admin bookings record `vehicle_type`, `luggage_count` (whole pieces, including zero), `invoice_delivery` (`text` or `email`) and `invoice_email` for email delivery only. Staff use the admin ride details to invoice manually in the separate application. Existing bookings can have no preference.
 
 Before deploying hourly requests, apply `psql -d martedb -v ON_ERROR_STOP=1 -f db/migrations/008_hourly_rides.sql`. A point-to-point ride requires `dropoff_location`. An hourly ride instead sends `hourly_duration` as `"3"` through `"7"` or `"8+"`, with no drop-off, luggage, or flight details. `8+` is a quote request; confirm the exact duration with the customer before booking.

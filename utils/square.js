@@ -1,14 +1,15 @@
 import { Client, Environment } from "square";
 import crypto from "crypto";
+import { isStaging } from "#utils/staging";
 
 export const squareEnvironment =
-  process.env.SQUARE_ENV === "production"
+  !isStaging && process.env.SQUARE_ENV === "production"
     ? Environment.Production
     : Environment.Sandbox;
 
 const client = new Client({
   environment: squareEnvironment,
-  accessToken: process.env.SQUARE_ACCESS_TOKEN,
+  accessToken: isStaging ? undefined : process.env.SQUARE_ACCESS_TOKEN,
 });
 
 const { customersApi, cardsApi } = client;
@@ -20,7 +21,7 @@ export function getWebPaymentsConfig() {
   return {
     applicationId: process.env.SQUARE_APPLICATION_ID,
     locationId: process.env.SQUARE_LOCATION_ID,
-    environment: process.env.SQUARE_ENV === "production" ? "production" : "sandbox",
+    environment: squareEnvironment === Environment.Production ? "production" : "sandbox",
   };
 }
 

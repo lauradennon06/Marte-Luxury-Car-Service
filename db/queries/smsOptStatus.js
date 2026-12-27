@@ -9,7 +9,7 @@ export async function isNewCustomer(phoneNumber) {
     );
     return result.rows.length === 0 || !result.rows[0].first_message_sent;
   } catch (error) {
-    console.error("❌ Error checking if customer is new:", error.message);
+    console.error("❌ Error checking if customer is new.");
     throw error;
   }
 }
@@ -28,7 +28,7 @@ export async function getSmsPreference(phoneNumber) {
     // If no record exists, customer hasn't been contacted yet, so they're not opted in yet
     return result.rows[0]?.opted_in ?? null;
   } catch (error) {
-    console.error("❌ Error checking opt-in status:", error.message);
+    console.error("❌ Error checking opt-in status.");
     throw error;
   }
 }
@@ -50,7 +50,7 @@ export async function markOptInMessageSent(phoneNumber) {
     );
     return result.rows[0];
   } catch (error) {
-    console.error("❌ Error marking opt-in message sent:", error.message);
+    console.error("❌ Error marking opt-in message sent.");
     throw error;
   }
 }
@@ -68,7 +68,7 @@ export async function setOptInStatus(phoneNumber, optedIn) {
     );
     return result.rows[0];
   } catch (error) {
-    console.error("❌ Error setting opt-in status:", error.message);
+    console.error("❌ Error setting opt-in status.");
     throw error;
   }
 }
@@ -91,7 +91,7 @@ export async function logSMSMessage(
     );
     return result.rows[0];
   } catch (error) {
-    console.error("❌ Error logging SMS message:", error.message);
+    console.error("❌ Error logging SMS message.");
     throw error;
   }
 }
@@ -108,7 +108,7 @@ export async function getSMSMessageHistory(phoneNumber, limit = 50) {
     );
     return result.rows;
   } catch (error) {
-    console.error("❌ Error getting SMS message history:", error.message);
+    console.error("❌ Error getting SMS message history.");
     throw error;
   }
 }
@@ -125,7 +125,7 @@ export async function getLastCustomerMessage(phoneNumber) {
     );
     return result.rows.length > 0 ? result.rows[0] : null;
   } catch (error) {
-    console.error("❌ Error getting last customer message:", error.message);
+    console.error("❌ Error getting last customer message.");
     throw error;
   }
 }

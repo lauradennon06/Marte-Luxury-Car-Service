@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { isStaging } from "#utils/staging";
 import requireBody from "#middleware/requireBody";
 import { getRideById } from "#db/queries/rides";
 import { saveRideCard } from "#db/queries/payments";
@@ -11,6 +12,11 @@ import {
 import { sendCardOnFileConfirmationToAdmin } from "#utils/sms";
 
 const router = Router();
+
+router.use((req, res, next) => {
+  if (isStaging) return res.status(503).json({ error: "Payments disabled in staging." });
+  next();
+});
 
 // Resolves the ride a card link belongs to, or sends the error response and returns null
 async function resolveCardLink(token, res) {
@@ -125,7 +131,7 @@ router.post(
           cardholderName: `${ride.first_name} ${ride.last_name}`,
         });
       } catch (squareErr) {
-        console.error("Square save card failed:", squareErr.errors ?? squareErr.message);
+        console.error("Square save card failed.");
         const detail = squareErr.errors?.[0]?.detail;
         return res.status(400).json({
           success: false,
@@ -150,7 +156,7 @@ router.post(
         try {
           await sendCardOnFileConfirmationToAdmin(adminPhoneNumber, ride);
         } catch (smsErr) {
-          console.error("Admin card-on-file SMS failed:", smsErr.message);
+          console.error("Admin card-on-file SMS failed.");
         }
       }
 

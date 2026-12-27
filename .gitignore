@@ -1,3 +1,5 @@
 node_modules
 .env
 webhook-debug.log
+.neon
+.env.staging

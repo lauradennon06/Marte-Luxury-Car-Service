@@ -1,5 +1,6 @@
 import { Router } from "express";
 import twilio from "twilio";
+import { isStaging } from "#utils/staging";
 import { getUnconfirmedRideIdsByPhone } from "#db/queries/rides";
 import { sendCancellationReviewToAdmin } from "#utils/sms";
 import {
@@ -43,6 +44,7 @@ router.get("/health", (req, res) => {
 
 // POST /webhooks/twilio/sms - Receive incoming SMS from Twilio
 router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
+  if (isStaging) return res.type("application/xml").send("<Response/>");
   try {
     const { MessageSid, From, Body } = req.body;
     if (!MessageSid || !From || typeof Body !== "string") {
@@ -116,7 +118,7 @@ router.post("/twilio/sms", verifyTwilioRequest, async (req, res) => {
     res.type("application/xml");
     res.send(twiml);
   } catch (error) {
-    console.error("Twilio SMS processing failed.", { type: error instanceof Error ? error.name : "Unknown" });
+    console.error("Twilio SMS processing failed.");
     res.status(500).send("Error processing message");
   }
 });

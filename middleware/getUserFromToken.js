@@ -12,8 +12,8 @@ export default async function getUserFromToken(req, res, next) {
     const user = await getUserById(id);
     req.user = user;
     next();
-  } catch (e) {
-    console.error(e);
+  } catch {
+    console.error("Authentication or user lookup failed.");
     res.status(401).send("Invalid token.");
   }
 }

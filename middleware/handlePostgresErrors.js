@@ -8,10 +8,11 @@ const ERRORS = {
 export default function handlePostgresErrors(err, req, res, next) {
   switch (err.code) {
     case ERRORS.INVALID_TYPE:
-      return res.status(400).send(err.message);
+      return res.status(400).send("Invalid input.");
     case ERRORS.FOREIGN_KEY_VIOLATION:
+      return res.status(400).send("Invalid reference.");
     case ERRORS.UNIQUE_VIOLATION:
-      return res.status(400).send(err.detail);
+      return res.status(400).send("A matching record already exists.");
     default:
       next(err);
   }

@@ -13,7 +13,7 @@ import morgan from "morgan";
 
 app.use(cors({ origin: process.env.CORS_ORIGIN ?? /localhost/ }));
 
-app.use(morgan("dev"));
+app.use(morgan(":method :status :response-time ms"));
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -31,6 +31,6 @@ app.use("/payments", paymentsRouter);
 
 app.use(handlePostgresErrors);
 app.use((err, req, res, next) => {
-  console.error(err);
+  console.error("Unhandled request error.");
   res.status(500).send("Sorry! Something went wrong.");
 });

@@ -1,3 +1,4 @@
+import { isStaging } from "#utils/staging";
 import {
   isNewCustomer,
   markOptInMessageSent,
@@ -59,13 +60,12 @@ function getAuthHeader() {
 
 // Send SMS via Twilio REST API
 async function sendSMS(toNumber, message) {
+  if (isStaging) throw new Error("SMS delivery disabled in staging.");
   // Format the phone number to E.164 format
   const formattedNumber = formatPhoneNumber(toNumber);
 
   if (!twilioConfigured) {
-    console.log(
-      `[SMS LOG] To: ${formattedNumber}\nMessage: ${message}\n(SMS credentials not configured)`,
-    );
+    console.log("SMS credentials not configured; delivery skipped.");
     return true;
   }
 
@@ -110,10 +110,10 @@ async function sendSMS(toNumber, message) {
       }
     }
 
-    console.log(`✅ SMS sent to ${formattedNumber} (SID: ${data.sid})`);
+    console.log("SMS sent.");
     return true;
   } catch (error) {
-    console.error("❌ Error sending SMS:", error.message);
+    console.error("❌ Error sending SMS.");
     throw error;
   }
 }
@@ -176,7 +176,7 @@ export async function sendRideApprovalSMS(customerPhone, rideDetails) {
     ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {
-    console.error("❌ Error sending approval SMS:", error.message);
+    console.error("❌ Error sending approval SMS.");
     throw error;
   }
 }
@@ -232,7 +232,7 @@ export async function sendPaymentReminderSMS(customerPhone, rideDetails) {
     const message = `Payment reminder: ${service} - Total due: $${rideDetails.total_cost}`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
-    console.error("❌ Error sending payment reminder SMS:", error.message);
+    console.error("❌ Error sending payment reminder SMS.");
     throw error;
   }
 }
@@ -244,7 +244,7 @@ export async function sendRideCompletionSMS(customerPhone, rideDetails) {
       : `Completed! Your ${rideDetails.car_make} ${rideDetails.car_model} is ready to pick up. Thank you for choosing Marte!`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
-    console.error("❌ Error sending completion SMS:", error.message);
+    console.error("❌ Error sending completion SMS.");
     throw error;
   }
 }
@@ -266,7 +266,7 @@ export async function sendRideRequestNotificationToAdmin(
     const message = `${heading}: ${fullName} | ${rideDetails.phone_number} | Pickup: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to confirm: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
-    console.error("❌ Error sending admin notification SMS:", error.message);
+    console.error("❌ Error sending admin notification SMS.");
     throw error;
   }
 }
@@ -315,7 +315,7 @@ To cancel this request, reply DECLINE.`;
 
     return true;
   } catch (error) {
-    console.error("❌ Error sending confirmation SMS:", error.message);
+    console.error("❌ Error sending confirmation SMS.");
     throw error;
   }
 }
@@ -335,10 +335,7 @@ export async function sendCustomerConfirmedNotificationToAdmin(
     const message = `✅ CUSTOMER CONFIRMED: ${fullName} | ${rideDetails.phone_number} | Accepted price quote of $${rideDetails.total_cost} | Route: ${rideRouteSummary(rideDetails)} | ${pickupDate} at ${pickupTime} | Log in to complete: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
-    console.error(
-      "❌ Error sending customer confirmed notification SMS:",
-      error.message,
-    );
+    console.error("❌ Error sending customer confirmed notification SMS.");
     throw error;
   }
 }
@@ -377,7 +374,7 @@ ${rideDestinationLine(ride)}
 For assistance, call +1 (914) 906-5308 or email info@martecarservice.com.`;
     return await sendSMS(ride.phone_number, message);
   } catch (error) {
-    console.error("❌ Error sending cancellation SMS:", error.message);
+    console.error("❌ Error sending cancellation SMS.");
     throw error;
   }
 }
@@ -408,10 +405,7 @@ export async function sendPriceQuoteWithCardLink(
     \n From: ${pickup_location}\n${rideDestinationLine(rideDetails)}\n${formattedDate} at ${formattedTime}\n\nTO DECLINE: reply DECLINE.\nTO ACCEPT: save your card on file with SQUARE (you will not be charged).\nConfirm your Booking: ${cardLink}\n Never text your card details.`;
     return await sendSMS(customerPhone, message);
   } catch (error) {
-    console.error(
-      "❌ Error sending price quote with card link SMS:",
-      error.message,
-    );
+    console.error("❌ Error sending price quote with card link SMS.");
     throw error;
   }
 }
@@ -429,10 +423,7 @@ export async function sendCardOnFileConfirmationToAdmin(
     const message = `✅ CARD ON FILE SAVED: ${first_name} ${last_name} | ${phone_number} | ${service}Customer accepted the quote and saved a card. Please log in to confirm the booking: https://marteluxurycarservice.com/admin`;
     return await sendSMS(adminPhone, message);
   } catch (error) {
-    console.error(
-      "❌ Error sending card confirmation to admin SMS:",
-      error.message,
-    );
+    console.error("❌ Error sending card confirmation to admin SMS.");
     throw error;
   }
 }
@@ -453,7 +444,7 @@ export async function sendRideConfirmationSMS(
     ].join("\n");
     return await sendSMS(customerPhone, message);
   } catch (error) {
-    console.error("❌ Error sending ride confirmation SMS:", error.message);
+    console.error("❌ Error sending ride confirmation SMS.");
     throw error;
   }
 }
@@ -473,7 +464,7 @@ To opt back in at any time and resume receiving messages, reply OPT IN.`;
     );
     return true;
   } catch (error) {
-    console.error("❌ Error sending opt-out confirmation SMS:", error.message);
+    console.error("❌ Error sending opt-out confirmation SMS.");
     throw error;
   }
 }
@@ -493,7 +484,7 @@ To opt out at any time, reply OPT OUT.`;
     );
     return true;
   } catch (error) {
-    console.error("❌ Error sending opt-in confirmation SMS:", error.message);
+    console.error("❌ Error sending opt-in confirmation SMS.");
     throw error;
   }
 }

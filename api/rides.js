@@ -65,7 +65,7 @@ router.post("/:id/day-before-confirmation", requireUser, async (req, res) => {
   try {
     await sendDayBeforeSMS(ride, driverName.trim(), driverPhone.trim(), plateNumber.trim(), vehicleType.trim());
   } catch (err) {
-    console.error("Day-before SMS failed:", err.message);
+    console.error("Day-before SMS failed.");
     return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });
   }
   res.json({ success: true });
@@ -100,7 +100,7 @@ router.post("/:id/review-request", requireUser, async (req, res) => {
   try {
     await sendRideReviewSMS(ride.phone_number, reviewUrl);
   } catch (err) {
-    console.error("Ride review SMS failed:", err.message);
+    console.error("Ride review SMS failed.");
     return res.status(502).json({ error: "Could not confirm submission to Twilio. Check the messaging log before retrying." });
   }
   res.json({ success: true });
@@ -253,7 +253,7 @@ function createRideHandler(adminScheduled) {
           await markOptInMessageSent(phone_number);
           await textSavedQuote(ride);
         } catch (err) {
-          console.error(`Quote submission could not be confirmed for ride ${ride.id}:`, err.message);
+          console.error("Quote submission could not be confirmed.");
           return res.status(201).json({ data: ride, quoteSent: false,
             warning: `Ride #${ride.id} was saved, but quote submission could not be confirmed. Check Twilio before retrying from this ride.` });
         }
@@ -272,7 +272,7 @@ function createRideHandler(adminScheduled) {
         await sendRideConfirmationToCustomer(phone_number, ride);
       } catch (smsError) {
         // Log SMS errors but don't fail the request
-        console.error("SMS notification error:", smsError.message);
+        console.error("SMS notification error.");
       }
 
       res.status(201).json({ success: true, data: ride });
@@ -394,20 +394,20 @@ router.patch(
         try {
           await sendRideApprovalSMS(rideDetails.phone_number, rideDetails);
         } catch (smsErr) {
-          console.error("SMS failed but ride was updated:", smsErr);
+          console.error("SMS failed but ride was updated.");
           // Don't fail the request if SMS fails, but log it
         }
       } else if (status === "completed") {
         try {
           await sendRideCompletionSMS(rideDetails.phone_number, rideDetails);
         } catch (smsErr) {
-          console.error("SMS failed but ride was updated:", smsErr);
+          console.error("SMS failed but ride was updated.");
         }
       } else if (status === "cancelled") {
         try {
           await sendRideCancellationToCustomer(updatedRide);
         } catch (smsErr) {
-          console.error("SMS failed but ride was updated:", smsErr);
+          console.error("SMS failed but ride was updated.");
         }
       }
 
@@ -450,7 +450,7 @@ router.patch(
         try {
           await sendPaymentReminderSMS(rideDetails.phone_number, rideDetails);
         } catch (smsErr) {
-          console.error("SMS failed but ride was updated:", smsErr);
+          console.error("SMS failed but ride was updated.");
         }
       }
 
@@ -583,15 +583,15 @@ router.patch(
 
       try {
         await textSavedQuote(rideWithStatus);
-        console.log(`✅ Price quote with card link sent for ride ${rideId}: $${total_cost}`);
+        console.log("Price quote with card link sent.");
       } catch (smsErr) {
-        console.error("SMS failed but price status was set:", smsErr);
+        console.error("SMS failed but price status was set.");
         return res.status(502).json({ error: "Quote saved, but submission could not be confirmed. Check SMS consent and Twilio before retrying." });
       }
 
       res.json({ success: true, data: rideWithStatus });
     } catch (err) {
-      console.error("Error in send-price endpoint:", err);
+      console.error("Error in send-price endpoint.");
       next(err);
     }
   },
