@@ -11,24 +11,44 @@ export const isStaging =
   database?.hostname === stagingHost ||
   database?.hostname === stagingHost.replace("-pooler.", ".");
 
-if (isStaging && (
-  database?.hostname !== stagingHost ||
-  !["postgres:", "postgresql:"].includes(database.protocol) ||
-  (database.port && database.port !== "5432") ||
-  [...database.searchParams.keys()].some(key => !["sslmode", "channel_binding"].includes(key))
-)) {
-  throw new Error("Expected the pooled Neon staging database. Startup cancelled.");
-}
-
 const env = process.env;
-export const sandboxCards = isStaging && database.pathname === "/neondb" &&
-  env.APP_ENV === "staging" && env.SQUARE_ENV === "sandbox" &&
-  env.STAGING_SQUARE_MODE === "sandbox_cards" &&
-  (!env.VERCEL || (env.VERCEL_ENV === "production" &&
-    env.VERCEL_GIT_COMMIT_REF === "staging" &&
-    env.VERCEL_PROJECT_PRODUCTION_URL === "marte-backend-staging.vercel.app")) &&
-  !env.SQUARE_APPLICATION_ID && !env.SQUARE_LOCATION_ID && !env.SQUARE_ACCESS_TOKEN &&
-  /^sandbox-sq0idb-[\w-]+$/.test(env.SQUARE_SANDBOX_APPLICATION_ID ?? "") &&
-  /^[A-Z0-9]+$/.test(env.SQUARE_SANDBOX_LOCATION_ID ?? "") &&
-  /^\S+$/.test(env.SQUARE_SANDBOX_ACCESS_TOKEN ?? "") &&
-  Boolean(env.JWT_SECRET?.trim());
+const databaseChecks = {
+  pooledStagingHost: database?.hostname === stagingHost,
+  databaseProtocol: ["postgres:", "postgresql:"].includes(database?.protocol),
+  databasePort: database?.port === "" || database?.port === "5432",
+  databaseOptions: Boolean(database && [...database.searchParams.keys()].every(
+    key => ["sslmode", "channel_binding"].includes(key),
+  )),
+};
+const vercelChecks = {
+  VERCEL_ENV: env.VERCEL_ENV === "production",
+  VERCEL_GIT_COMMIT_REF: env.VERCEL_GIT_COMMIT_REF === "staging",
+  VERCEL_PROJECT_PRODUCTION_URL: env.VERCEL_PROJECT_PRODUCTION_URL === "marte-backend-staging.vercel.app",
+};
+const checks = {
+  isStaging,
+  ...databaseChecks,
+  databaseName: database?.pathname === "/neondb",
+  APP_ENV: env.APP_ENV === "staging",
+  SQUARE_ENV: env.SQUARE_ENV === "sandbox",
+  STAGING_SQUARE_MODE: env.STAGING_SQUARE_MODE === "sandbox_cards",
+  vercelGate: !env.VERCEL || Object.values(vercelChecks).every(Boolean),
+  SQUARE_APPLICATION_ID_absent: !env.SQUARE_APPLICATION_ID,
+  SQUARE_LOCATION_ID_absent: !env.SQUARE_LOCATION_ID,
+  SQUARE_ACCESS_TOKEN_absent: !env.SQUARE_ACCESS_TOKEN,
+  SQUARE_SANDBOX_APPLICATION_ID_format: /^sandbox-sq0idb-[\w-]+$/.test(env.SQUARE_SANDBOX_APPLICATION_ID ?? ""),
+  SQUARE_SANDBOX_LOCATION_ID_format: /^[A-Z0-9]+$/.test(env.SQUARE_SANDBOX_LOCATION_ID ?? ""),
+  SQUARE_SANDBOX_ACCESS_TOKEN_format: /^\S+$/.test(env.SQUARE_SANDBOX_ACCESS_TOKEN ?? ""),
+  JWT_SECRET_configured: Boolean(env.JWT_SECRET?.trim()),
+};
+export const sandboxCards = Object.values(checks).every(Boolean);
+
+if (isStaging) {
+  const diagnostics = { ...checks, VERCEL_present: Boolean(env.VERCEL), ...vercelChecks, sandboxCards };
+  console.info("[staging] Square Sandbox activation", Object.fromEntries(
+    Object.entries(diagnostics).map(([name, passed]) => [name, passed ? "PASS" : "FAIL"]),
+  ));
+  if (!Object.values(databaseChecks).every(Boolean)) {
+    throw new Error("Expected the pooled Neon staging database. Startup cancelled.");
+  }
+}
